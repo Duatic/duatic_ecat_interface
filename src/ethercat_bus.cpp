@@ -171,9 +171,9 @@ std::vector<std::string> EthercatBus::list_interfaces()
   return nic::list_interfaces();
 }
 
-Backend EthercatBus::used_backend()
+Backend EthercatBus::used_backend() const
 {
-  return Backend::SOEM;
+  return impl_->backend();
 }
 
 DeviceInfo EthercatBus::scan(const DeviceId device_id)

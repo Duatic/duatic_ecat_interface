@@ -40,7 +40,7 @@ namespace duatic::ecat_interface
 {
 
 /**
- * @brief Identifier of the active (compiled in) backend
+ * @brief Identifier of a backend implementation, selected through EthercatBus::Parameters::backend
  */
 enum class Backend : uint8_t
 {

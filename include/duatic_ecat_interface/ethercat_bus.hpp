@@ -104,13 +104,15 @@ using EthercatDevicePtr = std::shared_ptr<EthercatDevice>;
  * diagnostics(force_update = true)                  | not thread safe
  * pop_mailbox_events()                              | thread safe
  * list_interfaces() (static)                        | thread safe
- * used_backend() (static)                           | thread safe
+ * used_backend()                                    | thread safe
  */
 class EthercatBus final
 {
 public:
   struct Parameters
   {
+    // Master implementation driving the bus, it has to be compiled into this library
+    Backend backend{ Backend::SOEM };
     // Name of the ethernet interface
     std::string interface;
     std::size_t pdo_buffer_size{ 8192 };
@@ -151,6 +153,9 @@ public:
    */
   class BackendImpl;
 
+  /**
+   * @throws BackendError if the backend selected in the parameters is not compiled into this library
+   */
   explicit EthercatBus(const Parameters& params);
   ~EthercatBus();
 
@@ -404,11 +409,11 @@ public:
    */
   static std::vector<std::string> list_interfaces();
   /**
-   * @brief used_backend - obtain the configured and used backend implementation identifier
+   * @brief used_backend - obtain the identifier of the backend implementation this bus runs on
    * @note this is mostly for debugging and identification purposes
    * @note thread safe
    */
-  static Backend used_backend();
+  Backend used_backend() const;
 
 private:
   // Pimpl pattern which hides the actual backend implementation

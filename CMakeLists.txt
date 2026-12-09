@@ -5,9 +5,10 @@ project(duatic_ecat_interface)
 find_package(ament_cmake REQUIRED)
 find_package(ament_cmake_ros REQUIRED)
 
+option(DUATIC_ECAT_WITH_ETHERLAB "Build the EtherLab backend, needs etherlab_master_vendor" OFF)
+
 set(PACKAGE_DEPENDENCIES
   soem_vendor
-  #etherlab_master_vendor
   duatic_message_logger
 )
 
@@ -54,6 +55,11 @@ target_compile_options(duatic_ecat_interface PRIVATE
   -Wswitch-enum
   -Wlogical-op
 )
+
+if(DUATIC_ECAT_WITH_ETHERLAB)
+  find_package(etherlab_master_vendor REQUIRED)
+  # EtherLab backend: add its sources (src/internal/etherlab/) and link etherlab_master_vendor here
+endif()
 
 # Causes the visibility macros to use dllexport rather than dllimport,
 # which is appropriate when building the dll but not consuming it.

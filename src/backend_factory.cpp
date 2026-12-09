@@ -32,6 +32,7 @@
 
 #include <memory>
 
+#include "duatic_ecat_interface/exceptions.hpp"
 #include "duatic_ecat_interface/internal/backend_impl.hpp"
 #include "duatic_ecat_interface/internal/soem/soem_backend.hpp"
 
@@ -39,6 +40,17 @@ namespace duatic::ecat_interface::internal
 {
 std::unique_ptr<EthercatBus::BackendImpl> make_backend(const EthercatBus::Parameters& params, EthercatBus* owner)
 {
-  return soem::make_soem_backend(params, owner);
+  switch (params.backend) {
+    case Backend::SOEM:
+      return soem::make_soem_backend(params, owner);
+    case Backend::Etherlab:
+      // The EtherLab backend is constructed here once it exists, built with DUATIC_ECAT_WITH_ETHERLAB
+      break;
+    case Backend::Unknown:
+      break;
+  }
+  throw BackendError("Backend '" + to_string(params.backend) +
+                         "' is not available in this build of duatic_ecat_interface",
+                     params.backend);
 }
 }  // namespace duatic::ecat_interface::internal
