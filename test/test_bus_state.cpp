@@ -224,3 +224,11 @@ TEST(ALStatusCode, DecodesLikeSoem)
     EXPECT_EQ(al_status_code_to_string(al_status_code), ec_ALstatuscode2string(al_status_code)) << code;
   }
 }
+
+TEST(ProcessData, IsValidOnlyWithTheExpectedWorkingCounter)
+{
+  EXPECT_TRUE(process_data_valid(6, 6));
+  EXPECT_FALSE(process_data_valid(5, 6));
+  EXPECT_FALSE(process_data_valid(7, 6));
+  EXPECT_FALSE(process_data_valid(EC_NOFRAME, 6));
+}

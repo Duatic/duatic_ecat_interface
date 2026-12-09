@@ -165,6 +165,19 @@ if(BUILD_TESTING)
   target_link_libraries(test_esc_registers
     duatic_ecat_interface
   )
+
+  # The backend independent bus sources, built against the fake backend instead of the library's backend factory
+  ament_add_gtest(test_process_data
+    test/test_process_data.cpp
+    test/fake_backend.cpp
+    src/ethercat_bus.cpp
+    src/ethercat_device.cpp
+    src/bus_diagnostics.cpp
+    src/internal/nic.cpp
+  )
+  target_compile_features(test_process_data PRIVATE cxx_std_20)
+  target_include_directories(test_process_data PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(test_process_data duatic_message_logger::duatic_message_logger)
 endif()
 
 ament_export_include_directories(

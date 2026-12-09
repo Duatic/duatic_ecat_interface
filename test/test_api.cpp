@@ -69,3 +69,22 @@ TEST(ALStatusCode, IsDecodedByItsOwnFunction)
   // Named function instead of a to_string overload, which would also match any other uint16_t (DeviceId, SDOIndex)
   EXPECT_EQ(al_status_code_to_string(0x001A), "Synchronization error");
 }
+
+TEST(Backend, SoemIsTheDefault)
+{
+  EXPECT_EQ(EthercatBus::Parameters{}.backend, Backend::SOEM);
+  const EthercatBus bus(EthercatBus::Parameters{ .interface = "unused" });
+  EXPECT_EQ(bus.used_backend(), Backend::SOEM);
+}
+
+TEST(Backend, SelectingABackendNotCompiledInThrows)
+{
+  for (const auto backend : { Backend::Etherlab, Backend::Unknown }) {
+    try {
+      EthercatBus bus(EthercatBus::Parameters{ .backend = backend, .interface = "unused" });
+      ADD_FAILURE() << "Constructing a bus on " << backend << " did not throw";
+    } catch (const BackendError& error) {
+      EXPECT_EQ(error.get_backend(), backend);
+    }
+  }
+}
