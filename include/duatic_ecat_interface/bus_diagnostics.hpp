@@ -244,6 +244,17 @@ struct BusStatus
   // Cumulative number of cycles where the returned working counter did
   // not match the expected value for the process data exchanged.
   uint64_t wkc_mismatches = 0;
+
+  // Cumulative number of process data cycles with invalid inputs (working counter mismatch, lost frame), counted
+  // independent of pdo_diagnostics. Once the bus is operational their inputs never reach the devices
+  uint64_t invalid_cycles = 0;
+
+  // Invalid cycles in a row while the bus is operational, reset by a valid cycle
+  uint64_t consecutive_invalid_cycles = 0;
+
+  // More than EthercatBus::Parameters::max_consecutive_invalid_cycles cycles in a row were invalid. Permanent for the
+  // bus instance, EthercatBus::update_rt() throws from then on
+  bool process_data_fault = false;
 };
 
 // Cumulative mailbox event counters (CoE/FoE/SoE aborts, timeouts, emergencies), accumulated for

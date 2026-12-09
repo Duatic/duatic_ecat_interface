@@ -32,6 +32,7 @@
 
 #pragma once
 #include <span>
+#include <atomic>
 #include <memory>
 #include <vector>
 #include <cstdint>
@@ -146,6 +147,10 @@ public:
     // How long one cycle waits for its process data frames to come back. A lost frame costs this much of the cycle.
     // Unset: 3/4 of cycle_time, at most 2 ms (SOEM's default, also used when there is no cycle time)
     std::optional<std::chrono::microseconds> pdo_receive_timeout{};
+
+    // Invalid process data cycles tolerated in a row once the bus is operational, the next one is a process data
+    // fault and update_rt() throws from then on. The default rides through occasional lost frames
+    std::size_t max_consecutive_invalid_cycles{ 10 };
   };
 
   /**
@@ -216,6 +221,11 @@ public:
 
   /**
    * @brief update_rt - perform a single bus update step
+   * Once the bus is 'Operational' the devices only receive the inputs of valid cycles, after an invalid one they keep
+   * their last valid inputs and read time. While the bus is 'Activated' not all devices process the process data yet,
+   * so the inputs are passed on whenever they arrived
+   * @throws BackendError if the bus is not 'Activated' or 'Operational', and on a process data fault: once more than
+   * Parameters::max_consecutive_invalid_cycles cycles in a row were invalid, on this and every later call
    * @note thread safe
    * @return correction factor for update rate in case DC sync is active
    */
@@ -419,6 +429,11 @@ private:
   // Pimpl pattern which hides the actual backend implementation
   std::unique_ptr<BackendImpl> impl_;
   logging::Logger logger_;
+
+  // Process data validity, reported in BusStatus
+  std::atomic<uint64_t> invalid_cycles_{ 0 };
+  std::atomic<uint64_t> consecutive_invalid_cycles_{ 0 };
+  std::atomic_bool process_data_fault_{ false };
 
   // Dispatch functions we keep here in order to have a better access model in the EthercatDevice classes
   void dispatch_device_update_write(EthercatDevice& device, const HighPrecisionTimeStamp& tp);

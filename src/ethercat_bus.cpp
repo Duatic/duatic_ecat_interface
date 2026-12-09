@@ -79,6 +79,15 @@ std::optional<std::chrono::nanoseconds> EthercatBus::update_rt()
   if (state != internal::BusState::Activated && state != internal::BusState::Operational) {
     throw BackendError("The bus object can only be spun in 'Activated' or 'Operational' state", impl_->backend());
   }
+  const auto max_invalid_cycles = impl_->get_parameters().max_consecutive_invalid_cycles;
+  const auto process_data_fault = [&] {
+    return BackendError("Process data fault - more than " + std::to_string(max_invalid_cycles) +
+                            " invalid cycles in a row",
+                        impl_->backend());
+  };
+  if (process_data_fault_.load(std::memory_order_relaxed)) {
+    throw process_data_fault();
+  }
   // Obtain the current timestamp we stamp on the read /write times
   const auto now = HighPrecisionClock::now();
   // Take the latest tx pdo state from every device
@@ -87,12 +96,27 @@ std::optional<std::chrono::nanoseconds> EthercatBus::update_rt()
   }
 
   const auto cycle = impl_->exchange_process_data();
+  // While activating, devices still in SafeOp leave the process data incomplete
+  const bool gated = state == internal::BusState::Operational;
 
-  // Update the pdo state of every device, without new inputs they keep their last ones
-  if (cycle.inputs_valid) {
+  if (cycle.valid) {
+    consecutive_invalid_cycles_.store(0, std::memory_order_relaxed);
+  } else {
+    invalid_cycles_.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  // Update the pdo state of every device, after an invalid cycle they keep their last valid inputs
+  if (cycle.valid || (!gated && cycle.inputs_valid)) {
     for (const auto& device : impl_->get_devices()) {
       dispatch_device_update_read(*device, now);
     }
+  }
+
+  if (!cycle.valid && gated &&
+      consecutive_invalid_cycles_.fetch_add(1, std::memory_order_relaxed) + 1 > max_invalid_cycles) {
+    process_data_fault_.store(true, std::memory_order_relaxed);
+    logging::fatal(logger_) << "Process data fault - more than " << max_invalid_cycles << " invalid cycles in a row";
+    throw process_data_fault();
   }
   return cycle.dc_correction;
 }
@@ -359,7 +383,11 @@ template RegisterWriteResult EthercatBus::register_write<double>(DeviceId, Regis
 
 DiagnosticsSnapshot EthercatBus::diagnostics(bool force_update)
 {
-  return impl_->diagnostics(force_update);
+  auto snapshot = impl_->diagnostics(force_update);
+  snapshot.bus.invalid_cycles = invalid_cycles_.load(std::memory_order_relaxed);
+  snapshot.bus.consecutive_invalid_cycles = consecutive_invalid_cycles_.load(std::memory_order_relaxed);
+  snapshot.bus.process_data_fault = process_data_fault_.load(std::memory_order_relaxed);
+  return snapshot;
 }
 
 std::vector<MailboxEvent> EthercatBus::pop_mailbox_events()

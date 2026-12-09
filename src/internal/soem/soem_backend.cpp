@@ -1263,8 +1263,9 @@ public:
       cycle.inputs_valid = (wkc != EC_NOFRAME);
 
       expected_wkc = context_.context.grouplist[0].outputsWKC * 2 + context_.context.grouplist[0].inputsWKC;
-      if (wkc < expected_wkc) {
-        logging::warning(low_wkc_throttle_, now, logger_, "{} Working counter too low (pdo): {} expected wkc: {}",
+      cycle.valid = process_data_valid(wkc, expected_wkc);
+      if (!cycle.valid) {
+        logging::warning(low_wkc_throttle_, now, logger_, "{} Working counter mismatch (pdo): {} expected wkc: {}",
                          params_.interface, wkc, expected_wkc);
       }
       // Run DC clock pi controller to calculate a correction factor which then can be used by executor to shift the

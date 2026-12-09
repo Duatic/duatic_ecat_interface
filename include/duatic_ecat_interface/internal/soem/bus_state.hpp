@@ -192,6 +192,13 @@ constexpr uint16_t valid_al_status_code(const uint16_t al_status, const uint16_t
   return has_error_indication(al_status) ? al_status_code : 0;
 }
 
+// Process data is valid only if the working counter matches exactly: anything else means devices did not process it
+// or the frame is not this cycle's
+constexpr bool process_data_valid(const int wkc, const int expected_wkc)
+{
+  return wkc == expected_wkc;
+}
+
 // Time left until the deadline of a transition (ETG.2000: timeouts count from the request), 0 once it has passed
 inline std::chrono::milliseconds remaining(const HighPrecisionClock::time_point deadline,
                                            const HighPrecisionClock::time_point now = HighPrecisionClock::now())
