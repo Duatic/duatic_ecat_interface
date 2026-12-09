@@ -18,6 +18,7 @@ endforeach()
 
 add_library(duatic_ecat_interface
   src/internal/soem/soem_backend.cpp
+  src/internal/soem/foe.cpp
   src/internal/nic.cpp
   src/ethercat_device.cpp
   src/bus_diagnostics.cpp
@@ -112,6 +113,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_mailbox_event
     test/test_mailbox_event.cpp
   )
+  ament_add_gtest(test_foe
+    test/test_foe.cpp
+  )
 
   target_link_libraries(test_precision_update_rate
     duatic_ecat_interface
@@ -129,6 +133,9 @@ if(BUILD_TESTING)
     duatic_ecat_interface
   )
   target_link_libraries(test_mailbox_event
+    duatic_ecat_interface
+  )
+  target_link_libraries(test_foe
     duatic_ecat_interface
   )
 endif()

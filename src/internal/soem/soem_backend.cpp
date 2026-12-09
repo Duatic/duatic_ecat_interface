@@ -52,6 +52,7 @@
 #include "duatic_ecat_interface/internal/backend_impl.hpp"
 #include "duatic_ecat_interface/internal/soem/soem_context.hpp"
 #include "duatic_ecat_interface/internal/soem/bus_state.hpp"
+#include "duatic_ecat_interface/internal/soem/foe.hpp"
 #include "duatic_ecat_interface/internal/soem/mailbox.hpp"
 #include "duatic_ecat_interface/internal/nic.hpp"
 #include "duatic_ecat_interface/internal/network.hpp"
@@ -73,6 +74,10 @@ std::string describe_failure(const std::optional<MailboxEvent>& event)
 {
   if (!event) {
     return "unknown reason";
+  }
+  // An FoE description already names the drive's code
+  if (event->protocol == MailboxProtocol::FoE) {
+    return event->description;
   }
   std::ostringstream description;
   description << event->description << " (code 0x" << std::hex << event->code << ")";
@@ -727,19 +732,23 @@ struct EthercatBus::BackendImpl
     // Discard anything left over from an earlier access
     drain_mailbox_events();
 
-    const int wkc = ecx_FOEwrite(&context_.context, device_id, const_cast<char*>(file_name.c_str()), 0,
-                                 static_cast<int>(data.size()), const_cast<uint8_t*>(data.data()), EC_TIMEOUTRXM);
+    internal::soem::SoemFoeMailbox mailbox(&context_.context, device_id);
+    const auto outcome = internal::soem::foe_write(mailbox, file_name, data);
 
     // FoE carries no index/sub_index - the drain's optional checks skip those fields.
     const MailboxAccess access{ device_id, MailboxProtocol::FoE };
-    auto [event, failed] = finish_foe_access(access, wkc);
+    auto [event, failed] = finish_foe_access(access, outcome);
 
     if (failed) {
-      logging::error(logger_) << "Device id " << device_id << ": FoE write of \"" << file_name << "\" failed, wkc "
-                              << wkc << ": " << describe_failure(event);
+      logging::error(logger_) << "Device id " << device_id << ": FoE write of \"" << file_name
+                              << "\" failed: " << describe_failure(event);
     }
 
-    return FoEWriteResult{ .success = !failed, .working_counter = wkc, .mailbox_diagnostics = event };
+    return FoEWriteResult{ .success = !failed,
+                           .working_counter = outcome.working_counter,
+                           .bytes_transferred = outcome.bytes_transferred,
+                           .packet_number = outcome.packet_number,
+                           .mailbox_diagnostics = event };
   }
 
   FoEReadValue foe_read(const DeviceId device_id, const std::string& file_name, std::span<uint8_t> buffer)
@@ -757,27 +766,28 @@ struct EthercatBus::BackendImpl
     // Discard anything left over from an earlier access
     drain_mailbox_events();
 
-    int actual_size = static_cast<int>(buffer.size());
-    const int wkc = ecx_FOEread(&context_.context, device_id, const_cast<char*>(file_name.c_str()), 0, &actual_size,
-                                buffer.data(), EC_TIMEOUTRXM);
+    internal::soem::SoemFoeMailbox mailbox(&context_.context, device_id);
+    const auto outcome = internal::soem::foe_read(mailbox, file_name, buffer);
 
     const MailboxAccess access{ device_id, MailboxProtocol::FoE };
-    auto [event, failed] = finish_foe_access(access, wkc);
+    auto [event, failed] = finish_foe_access(access, outcome);
 
     if (failed) {
-      logging::error(logger_) << "Device id " << device_id << ": FoE read of \"" << file_name << "\" failed, wkc "
-                              << wkc << ": " << describe_failure(event);
-      return FoEReadValue(FoEReadResult{
-          .success = false, .working_counter = wkc, .actual_read_size = 0, .mailbox_diagnostics = event });
+      logging::error(logger_) << "Device id " << device_id << ": FoE read of \"" << file_name
+                              << "\" failed: " << describe_failure(event);
+      return FoEReadValue(FoEReadResult{ .success = false,
+                                         .working_counter = outcome.working_counter,
+                                         .actual_read_size = 0,
+                                         .packet_number = outcome.packet_number,
+                                         .mailbox_diagnostics = event });
     }
 
     return FoEReadValue(FoEReadResult{ .success = true,
-                                       .working_counter = wkc,
-                                       .actual_read_size = static_cast<std::size_t>(
-                                           std::min(static_cast<std::size_t>(actual_size), buffer.size())),
-
+                                       .working_counter = outcome.working_counter,
+                                       .actual_read_size = outcome.bytes_transferred,
+                                       .packet_number = outcome.packet_number,
                                        .mailbox_diagnostics = event },
-                        std::span(buffer.data(), std::min(static_cast<std::size_t>(actual_size), buffer.size())));
+                        std::span(buffer.data(), outcome.bytes_transferred));
   }
 
   bool set_device_target_state(const DeviceId device_id, ec_state target_state)
@@ -1527,21 +1537,21 @@ private:
     return { std::move(event), failed };
   }
 
-  std::pair<std::optional<MailboxEvent>, bool> finish_foe_access(const MailboxAccess& acc, const int wkc)
+  std::pair<std::optional<MailboxEvent>, bool> finish_foe_access(const MailboxAccess& acc, const FoeOutcome& outcome)
   {
     // FoE itself never pushes, but the ecx_mbxreceive underneath it does - mailbox-layer
     // errors and emergencies still arrive this way, so the drain is not optional.
     auto event = drain_mailbox_events(acc);
 
-    if (wkc > 0) {
+    if (outcome.ok()) {
       return { std::move(event), event && event->severity == MailboxEventSeverity::Error };
     }
     if (event) {
-      // The result carries the FoE code instead, so the event is handed out through pop_mailbox_events()
+      // The result carries the FoE failure instead, so the event is handed out through pop_mailbox_events()
       report_unsolicited_event(std::move(*event));
     }
-    // A decoded FoE code is more specific than anything the drain could have found.
-    event = make_foe_event(acc.device_id, wkc);
+    // The drive's own FoE error code is more specific than anything the drain could have found.
+    event = make_foe_failure_event(acc.device_id, outcome);
     report_mailbox_event(*event);
     return { std::move(event), true };
   }
