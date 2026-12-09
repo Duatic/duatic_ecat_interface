@@ -46,7 +46,7 @@ enum class Backend : uint8_t
 {
   Unknown = 0,
   SOEM = 1,
-  // Reserved for an Etherlab backend, not implemented yet
+  // IgH EtherLab master, only in builds with the CMake option DUATIC_ECAT_WITH_ETHERLAB
   Etherlab = 2
 };
 

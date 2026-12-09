@@ -35,6 +35,9 @@
 #include "duatic_ecat_interface/exceptions.hpp"
 #include "duatic_ecat_interface/internal/backend_impl.hpp"
 #include "duatic_ecat_interface/internal/soem/soem_backend.hpp"
+#ifdef DUATIC_ECAT_WITH_ETHERLAB
+#include "duatic_ecat_interface/internal/etherlab/etherlab_backend.hpp"
+#endif
 
 namespace duatic::ecat_interface::internal
 {
@@ -44,8 +47,11 @@ std::unique_ptr<EthercatBus::BackendImpl> make_backend(const EthercatBus::Parame
     case Backend::SOEM:
       return soem::make_soem_backend(params, owner);
     case Backend::Etherlab:
-      // The EtherLab backend is constructed here once it exists, built with DUATIC_ECAT_WITH_ETHERLAB
+#ifdef DUATIC_ECAT_WITH_ETHERLAB
+      return etherlab::make_etherlab_backend(params, owner);
+#else
       break;
+#endif
     case Backend::Unknown:
       break;
   }

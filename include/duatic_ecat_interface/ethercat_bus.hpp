@@ -151,6 +151,10 @@ public:
     // Invalid process data cycles tolerated in a row once the bus is operational, the next one is a process data
     // fault and update_rt() throws from then on. The default rides through occasional lost frames
     std::size_t max_consecutive_invalid_cycles{ 10 };
+
+    // Index n of the EtherLab master (/dev/EtherCATn) driving the bus, its kernel module binds it to the NIC. Only used
+    // by the EtherLab backend, which ignores the interface
+    unsigned int etherlab_master_index{ 0 };
   };
 
   /**

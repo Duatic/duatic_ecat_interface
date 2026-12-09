@@ -58,7 +58,10 @@ target_compile_options(duatic_ecat_interface PRIVATE
 
 if(DUATIC_ECAT_WITH_ETHERLAB)
   find_package(etherlab_master_vendor REQUIRED)
-  # EtherLab backend: add its sources (src/internal/etherlab/) and link etherlab_master_vendor here
+  target_sources(duatic_ecat_interface PRIVATE src/internal/etherlab/etherlab_backend.cpp)
+  target_link_libraries(duatic_ecat_interface etherlab_master_vendor::etherlab_master_vendor)
+  target_compile_definitions(duatic_ecat_interface PRIVATE DUATIC_ECAT_WITH_ETHERLAB)
+  ament_export_dependencies(etherlab_master_vendor)
 endif()
 
 # Causes the visibility macros to use dllexport rather than dllimport,
