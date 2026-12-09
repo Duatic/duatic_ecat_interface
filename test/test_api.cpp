@@ -77,9 +77,23 @@ TEST(Backend, SoemIsTheDefault)
   EXPECT_EQ(bus.used_backend(), Backend::SOEM);
 }
 
+#ifdef DUATIC_ECAT_WITH_ETHERLAB
+TEST(Backend, EtherlabIsCompiledIn)
+{
+  // The master is only requested in initialize()
+  const EthercatBus bus(EthercatBus::Parameters{ .backend = Backend::Etherlab, .interface = "unused" });
+  EXPECT_EQ(bus.used_backend(), Backend::Etherlab);
+}
+#endif
+
 TEST(Backend, SelectingABackendNotCompiledInThrows)
 {
-  for (const auto backend : { Backend::Etherlab, Backend::Unknown }) {
+#ifdef DUATIC_ECAT_WITH_ETHERLAB
+  const auto not_compiled_in = { Backend::Unknown };
+#else
+  const auto not_compiled_in = { Backend::Etherlab, Backend::Unknown };
+#endif
+  for (const auto backend : not_compiled_in) {
     try {
       EthercatBus bus(EthercatBus::Parameters{ .backend = backend, .interface = "unused" });
       ADD_FAILURE() << "Constructing a bus on " << backend << " did not throw";

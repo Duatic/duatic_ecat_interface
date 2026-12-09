@@ -137,6 +137,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_esc_registers
     test/test_esc_registers.cpp
   )
+  ament_add_gtest(test_etherlab
+    test/test_etherlab.cpp
+  )
 
   target_link_libraries(test_precision_update_rate
     duatic_ecat_interface
@@ -168,6 +171,12 @@ if(BUILD_TESTING)
   target_link_libraries(test_esc_registers
     duatic_ecat_interface
   )
+  target_link_libraries(test_etherlab
+    duatic_ecat_interface
+  )
+  if(DUATIC_ECAT_WITH_ETHERLAB)
+    target_compile_definitions(test_api PRIVATE DUATIC_ECAT_WITH_ETHERLAB)
+  endif()
 
   # The backend independent bus sources, built against the fake backend instead of the library's backend factory
   ament_add_gtest(test_process_data
