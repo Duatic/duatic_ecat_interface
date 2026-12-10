@@ -53,6 +53,7 @@
 #include "duatic_ecat_interface/internal/backend_impl.hpp"
 #include "duatic_ecat_interface/internal/soem/soem_context.hpp"
 #include "duatic_ecat_interface/internal/soem/bus_state.hpp"
+#include "duatic_ecat_interface/internal/soem/esc_registers.hpp"
 #include "duatic_ecat_interface/internal/soem/foe.hpp"
 #include "duatic_ecat_interface/internal/soem/mailbox.hpp"
 #include "duatic_ecat_interface/internal/nic.hpp"
@@ -244,14 +245,9 @@ struct EthercatBus::BackendImpl
     // operation In this case simply false is returned
 
     std::lock_guard<std::mutex> lock(mailbox_mutex_);
-    // Only perform operations on an initialized bus
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Backend not initialized - cannot perform SDO operations", Backend::SOEM);
-    }
-    // And only on devices that are actually on the bus
-    if (!has_device_on_bus(device_id)) {
-      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    // Only on an initialized bus and on devices that are actually on the bus
+    require_accessible("SDO operations");
+    require_device_on_bus(device_id);
     // Discard currently existing mailbox events that are unrelated to this access
     drain_mailbox_events();
 
@@ -303,14 +299,9 @@ struct EthercatBus::BackendImpl
                                    const SDOSubIndex sub_index = 0, const int timeout = EC_TIMEOUTRXM)
   {
     std::lock_guard<std::mutex> lock(mailbox_mutex_);
-    // Only perform operations on an initialized bus
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Backend not initialized - cannot perform SDO operations", Backend::SOEM);
-    }
-    // And only on devices that are actually on the bus
-    if (!has_device_on_bus(device_id)) {
-      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    // Only on an initialized bus and on devices that are actually on the bus
+    require_accessible("SDO operations");
+    require_device_on_bus(device_id);
 
     // Discard currently existing mailbox events that are unrelated to this access
     drain_mailbox_events();
@@ -630,12 +621,8 @@ struct EthercatBus::BackendImpl
 
   std::vector<SDOEntry> read_od_from_device(const DeviceId device_id, bool full_read)
   {
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Od cannot be read in state PreInit or Shutdown", Backend::SOEM);
-    }
-    if (!has_device_on_bus(device_id)) {
-      throw BackendError("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    require_accessible("object dictionary reads");
+    require_device_on_bus(device_id);
     std::lock_guard<std::mutex> lock(mailbox_mutex_);
     std::vector<SDOEntry> result;
 
@@ -809,14 +796,9 @@ struct EthercatBus::BackendImpl
   FoEWriteResult foe_write(const DeviceId device_id, const std::string& file_name, std::span<const uint8_t> data)
   {
     std::lock_guard<std::mutex> lock(mailbox_mutex_);
-    // Only perform operations on an initialized bus
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Backend not initialized - cannot perform file operations", Backend::SOEM);
-    }
-    // And only on devices that are actually on the bus
-    if (!has_device_on_bus(device_id)) {
-      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    // Only on an initialized bus and on devices that are actually on the bus
+    require_accessible("file operations");
+    require_device_on_bus(device_id);
 
     // Discard anything left over from an earlier access
     drain_mailbox_events();
@@ -842,14 +824,9 @@ struct EthercatBus::BackendImpl
   FoEReadValue foe_read(const DeviceId device_id, const std::string& file_name, std::span<uint8_t> buffer)
   {
     std::lock_guard<std::mutex> lock(mailbox_mutex_);
-    // Only perform operations on an initialized bus
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Backend not initialized - cannot perform file operations", Backend::SOEM);
-    }
-    // And only on devices that are actually on the bus
-    if (!has_device_on_bus(device_id)) {
-      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    // Only on an initialized bus and on devices that are actually on the bus
+    require_accessible("file operations");
+    require_device_on_bus(device_id);
 
     // Discard anything left over from an earlier access
     drain_mailbox_events();
@@ -913,7 +890,7 @@ struct EthercatBus::BackendImpl
     }
     // The write is idempotent, so a lost frame is retried (each attempt can take up to EC_TIMEOUTRET3)
     const auto request = htoes(al_control_request(target_state, device.state, device_emulation_[device_id]));
-    for (int attempt = 0; attempt < 3; ++attempt) {
+    for (int attempt = 0; attempt < EC_DEFAULTRETRIES; ++attempt) {
       if (ecx_FPWRw(&context_.ecat_port, device.configadr, ECT_REG_ALCTL, request, EC_TIMEOUTRET3) > 0) {
         return true;
       }
@@ -921,37 +898,23 @@ struct EthercatBus::BackendImpl
     return false;
   }
 
-  // Reads back SYNC0 activation and cycle time of a device after ecx_dcsync0(). Each read is retried, one lost frame
+  // Reads back SYNC0 activation and cycle time of a device after ecx_dcsync0(). The reads are repeated, one lost frame
   // must not abort start-up
   bool verify_sync0(const uint16_t slave)
   {
-    const auto read_back = [&](const uint16_t reg, const char* name, void* data, const uint16_t size) {
-      for (int attempt = 0; attempt < 3; attempt++) {
-        if (ecx_FPRD(&context_.ecat_port, context_.ecatSlavelist_[slave].configadr, reg, size, data, EC_TIMEOUTRET) >
-            0) {
-          return true;
-        }
-      }
-      logging::error(logger_) << "Device id " << slave << ": could not read back " << name;
-      return false;
-    };
-    uint8_t sync_act = 0;
-    if (!read_back(ECT_REG_DCSYNCACT, "SYNC0 activation (0x0981)", &sync_act, sizeof(sync_act))) {
-      return false;
-    }
-    if (sync_act != 0x03) {
-      logging::error(logger_) << "Device id " << slave << ": SYNC0 activation (0x0981) reads 0x" << std::hex
-                              << static_cast<int>(sync_act) << " but 0x3 was written";
+    const auto configadr = context_.ecatSlavelist_[slave].configadr;
+    uint8_t activation = 0;
+    if (!read_register(&context_.ecat_port, configadr, ECT_REG_DCSYNCACT, sizeof(activation), &activation)) {
+      logging::error(logger_) << "Device id " << slave << ": could not read back SYNC0 activation (0x0981)";
       return false;
     }
     uint32_t cycle = 0;
-    if (!read_back(ECT_REG_DCCYCLE0, "SYNC0 cycle time (0x09A0)", &cycle, sizeof(cycle))) {
+    if (!read_register(&context_.ecat_port, configadr, ECT_REG_DCCYCLE0, sizeof(cycle), &cycle)) {
+      logging::error(logger_) << "Device id " << slave << ": could not read back SYNC0 cycle time (0x09A0)";
       return false;
     }
-    const auto expected = static_cast<uint32_t>(params_.dc_cycle_time.count());
-    if (etohl(cycle) != expected) {
-      logging::error(logger_) << "Device id " << slave << ": SYNC0 cycle time (0x09A0) reads 0x" << std::hex
-                              << etohl(cycle) << " but 0x" << expected << " was written";
+    if (const auto mismatch = sync0_mismatch(activation, cycle, static_cast<uint32_t>(params_.dc_cycle_time.count()))) {
+      logging::error(logger_) << "Device id " << slave << ": " << *mismatch;
       return false;
     }
     return true;
@@ -1118,14 +1081,9 @@ struct EthercatBus::BackendImpl
   RegisterReadResult read_register_untyped(std::span<uint8_t> data, const DeviceId device_id,
                                            const RegisterAddress address, [[maybe_unused]] bool check_size)
   {
-    // Only perform operations on an initialized bus
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Backend not initialized - cannot perform register operations", Backend::SOEM);
-    }
-    // And only on devices that are actually on the bus
-    if (!has_device_on_bus(device_id)) {
-      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    // Only on an initialized bus and on devices that are actually on the bus
+    require_accessible("register operations");
+    require_device_on_bus(device_id);
     if (data.size() > std::numeric_limits<uint16_t>::max()) {
       throw std::logic_error("Requested data size too large");
     }
@@ -1145,14 +1103,9 @@ struct EthercatBus::BackendImpl
   RegisterWriteResult write_register_untyped(std::span<const uint8_t> data, const DeviceId device_id,
                                              const RegisterAddress address)
   {
-    // Only perform operations on an initialized bus
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Backend not initialized - cannot perform register operations", Backend::SOEM);
-    }
-    // And only on devices that are actually on the bus
-    if (!has_device_on_bus(device_id)) {
-      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    // Only on an initialized bus and on devices that are actually on the bus
+    require_accessible("register operations");
+    require_device_on_bus(device_id);
     if (data.size() > std::numeric_limits<uint16_t>::max()) {
       throw std::logic_error("Requested data size too large");
     }
@@ -1165,14 +1118,9 @@ struct EthercatBus::BackendImpl
   EepromReadResult read_eeprom_untyped(std::span<uint8_t> data, const DeviceId device_id,
                                        const EepromWordAddress word_address)
   {
-    // Only perform operations on an initialized bus
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Backend not initialized - cannot perform eeprom operations", Backend::SOEM);
-    }
-    // And only on devices that are actually on the bus
-    if (!has_device_on_bus(device_id)) {
-      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    // Only on an initialized bus and on devices that are actually on the bus
+    require_accessible("eeprom operations");
+    require_device_on_bus(device_id);
     if (data.size() % 2 != 0) {
       throw std::logic_error("The eeprom is read in 16 bit words, the data size must be even");
     }
@@ -1320,6 +1268,22 @@ private:
   DiagnosticsSnapshot latest_diagnostics_;
   std::mutex diagnostics_mutex_;
   std::size_t current_selected_diagnostics_slave_ = 0;  // note this is starting at 0 (not device id index based)
+
+  /// Throws unless the bus has been initialized and not been shut down
+  void require_accessible(const std::string_view operation) const
+  {
+    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
+      throw BackendError("Backend not initialized - cannot perform " + std::string(operation), Backend::SOEM);
+    }
+  }
+
+  /// Throws DeviceNotFound unless the device has been found on the bus
+  void require_device_on_bus(const DeviceId device_id) const
+  {
+    if (!has_device_on_bus(device_id)) {
+      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
+    }
+  }
 
   void update_bus_state(BusState state)
   {
@@ -1647,26 +1611,17 @@ private:
   {
     const auto& slave = context_.ecatSlavelist_[device_id];
     std::array<ec_smt, 2> actual{};
-    if (ecx_FPRD(&context_.ecat_port, slave.configadr, ECT_REG_SM0, sizeof(actual), actual.data(), EC_TIMEOUTRET) <=
-        0) {
+    if (!read_register(&context_.ecat_port, slave.configadr, ECT_REG_SM0, sizeof(actual), actual.data())) {
       logging::error(logger_) << "Device id " << device_id << ": failed to read back the mailbox SyncManagers";
       return false;
     }
-    // The activate register is the third byte of the flags, its bit 0 enables the SyncManager
-    const auto active = [](const ec_smt& sm) { return ((etohl(sm.SMflags) >> 16) & 0x01) != 0; };
+    const std::array<const ec_smt*, 2> expected{ &rx, &tx };
     bool matches = true;
     for (std::size_t i = 0; i < actual.size(); i++) {
-      const ec_smt& expected = i == 0 ? rx : tx;
-      if (actual[i].StartAddr == expected.StartAddr && actual[i].SMlength == expected.SMlength &&
-          active(actual[i]) == active(expected)) {
-        continue;
+      if (const auto mismatch = sync_manager_mismatch(i, actual[i], *expected[i])) {
+        logging::error(logger_) << "Device id " << device_id << ": " << *mismatch;
+        matches = false;
       }
-      logging::error(logger_) << "Device id " << device_id << ": SM" << i << " is 0x" << std::hex
-                              << etohs(actual[i].StartAddr) << "/" << std::dec << etohs(actual[i].SMlength)
-                              << (active(actual[i]) ? " (active)" : " (inactive)") << " after configuring 0x"
-                              << std::hex << etohs(expected.StartAddr) << "/" << std::dec << etohs(expected.SMlength)
-                              << (active(expected) ? " (active)" : " (inactive)");
-      matches = false;
     }
     return matches;
   }
@@ -1676,16 +1631,6 @@ private:
   bool verify_process_data_mapping(const DeviceId device_id)
   {
     const auto& slave = context_.ecatSlavelist_[device_id];
-    const auto read_register = [&](const uint16_t address, const uint16_t size, void* data) {
-      for (int attempt = 0; attempt < 3; attempt++) {
-        if (ecx_FPRD(&context_.ecat_port, slave.configadr, address, size, data, EC_TIMEOUTRET) > 0) {
-          return true;
-        }
-      }
-      return false;
-    };
-    // The activate register is the third byte of the flags, its bit 0 enables the SyncManager
-    const auto active = [](const ec_smt& sm) { return ((etohl(sm.SMflags) >> 16) & 0x01) != 0; };
     bool matches = true;
     for (std::size_t sm_index = 2; sm_index < EC_MAXSM; sm_index++) {
       const ec_smt& expected = slave.SM[sm_index];
@@ -1693,38 +1638,27 @@ private:
         continue;
       }
       ec_smt actual{};
-      if (!read_register(static_cast<uint16_t>(ECT_REG_SM0 + sm_index * sizeof(ec_smt)), sizeof(actual), &actual)) {
+      if (!read_register(&context_.ecat_port, slave.configadr,
+                         static_cast<uint16_t>(ECT_REG_SM0 + sm_index * sizeof(ec_smt)), sizeof(actual), &actual)) {
         logging::error(logger_) << "Device id " << device_id << ": failed to read back SM" << sm_index;
         matches = false;
         continue;
       }
-      if (actual.StartAddr != expected.StartAddr || actual.SMlength != expected.SMlength ||
-          active(actual) != active(expected)) {
-        logging::error(logger_) << "Device id " << device_id << ": SM" << sm_index << " is 0x" << std::hex
-                                << etohs(actual.StartAddr) << "/" << std::dec << etohs(actual.SMlength)
-                                << (active(actual) ? " (active)" : " (inactive)") << " after configuring 0x" << std::hex
-                                << etohs(expected.StartAddr) << "/" << std::dec << etohs(expected.SMlength)
-                                << (active(expected) ? " (active)" : " (inactive)");
+      if (const auto mismatch = sync_manager_mismatch(sm_index, actual, expected)) {
+        logging::error(logger_) << "Device id " << device_id << ": " << *mismatch;
         matches = false;
       }
     }
     for (std::size_t n = 0; n < slave.FMMUunused && n < EC_MAXFMMU; n++) {
-      const ec_fmmut& expected = slave.FMMU[n];
       ec_fmmut actual{};
-      if (!read_register(static_cast<uint16_t>(ECT_REG_FMMU0 + n * sizeof(ec_fmmut)), sizeof(actual), &actual)) {
+      if (!read_register(&context_.ecat_port, slave.configadr,
+                         static_cast<uint16_t>(ECT_REG_FMMU0 + n * sizeof(ec_fmmut)), sizeof(actual), &actual)) {
         logging::error(logger_) << "Device id " << device_id << ": failed to read back FMMU" << n;
         matches = false;
         continue;
       }
-      if (actual.LogStart != expected.LogStart || actual.LogLength != expected.LogLength ||
-          actual.PhysStart != expected.PhysStart || actual.FMMUactive != expected.FMMUactive) {
-        logging::error(logger_) << "Device id " << device_id << ": FMMU" << n << " is logical 0x" << std::hex
-                                << etohl(actual.LogStart) << "/" << std::dec << etohs(actual.LogLength)
-                                << " physical 0x" << std::hex << etohs(actual.PhysStart) << std::dec << " active "
-                                << static_cast<int>(actual.FMMUactive) << " after configuring logical 0x" << std::hex
-                                << etohl(expected.LogStart) << "/" << std::dec << etohs(expected.LogLength)
-                                << " physical 0x" << std::hex << etohs(expected.PhysStart) << std::dec << " active "
-                                << static_cast<int>(expected.FMMUactive);
+      if (const auto mismatch = fmmu_mismatch(n, actual, slave.FMMU[n])) {
+        logging::error(logger_) << "Device id " << device_id << ": " << *mismatch;
         matches = false;
       }
     }
@@ -1753,7 +1687,7 @@ private:
     // A broadcast read ORs the SyncManager 1 status of all devices, so one frame tells whether any input mailbox is
     // full (bit 3) - the idle case costs a single frame regardless of the number of devices
     uint16 status = 0;
-    const int wkc = ecx_BRD(context_.context.port, 0, ECT_REG_SM1STAT, sizeof(status), &status, EC_TIMEOUTRET);
+    const int wkc = ecx_BRD(&context_.ecat_port, 0, ECT_REG_SM1STAT, sizeof(status), &status, EC_TIMEOUTRET);
     if (wkc <= 0 || (etohs(status) & 0x08) == 0) {
       return;
     }
