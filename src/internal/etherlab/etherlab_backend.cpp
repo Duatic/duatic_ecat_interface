@@ -478,16 +478,21 @@ public:
                               << " - dont know what to do (Critical Error)";
       throw BackendError("Invalid BusState in shutdown - dont know what to do", Backend::Etherlab);
     }
-    update_bus_state(BusState::ShuttingDown);
+    {
+      // No process data exchange is in flight once the state is set
+      std::lock_guard<PriorityInheritingMutex> lock(pdo_update_mutex_);
+      update_bus_state(BusState::ShuttingDown);
+    }
 
-    // Deactivating hands the bus back to the master's own thread, which requests PreOp from every device and serves
-    // the mailbox again without update_rt(). The devices are notified once they are in PreOp
-    deactivate_master();
-    wait_for_device_state(0, EthercatDeviceState::PreOp,
-                          transition_timeout(params_, EthercatDeviceState::Operational, EthercatDeviceState::PreOp));
+    // As with SOEM the devices are notified in their current state without process data: their requests exchange
+    // frames without it, so the staged outputs cannot overwrite what they write over the mailbox
     for (auto& device : devices_) {
       notify_pre_shutdown(*device);
     }
+    // Deactivating hands the bus back to the master's own thread, which requests PreOp from every device
+    deactivate_master();
+    wait_for_device_state(0, EthercatDeviceState::PreOp,
+                          transition_timeout(params_, EthercatDeviceState::Operational, EthercatDeviceState::PreOp));
 
     {
       std::scoped_lock lock(pdo_update_mutex_, state_mutex_, mailbox_mutex_);
@@ -849,8 +854,8 @@ public:
 
     {
       std::lock_guard<PriorityInheritingMutex> lock(pdo_update_mutex_);
-      // A concurrent shutdown deactivated the master
-      if (!master_active_.load()) {
+      // A concurrent shutdown deactivated the master or runs the pre-shutdown hooks without process data
+      if (!master_active_.load() || get_bus_state() == BusState::ShuttingDown) {
         return cycle;
       }
       const auto now = HighPrecisionClock::now();
