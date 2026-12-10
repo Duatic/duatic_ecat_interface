@@ -405,8 +405,7 @@ public:
     // Reset activation timestamp (needed in case of bus restart)
     activation_start_tp_ = std::nullopt;
 
-    // The master configures the devices up to Operational by itself, driven by the frames update_rt() exchanges.
-    // There is no frame before the first update_rt(), so SafeOp is not awaited here
+    // The master configures the devices up to Operational by itself, driven by the frames update_rt() exchanges
     int ret = 0;
     {
       std::lock_guard<PriorityInheritingMutex> lock(pdo_update_mutex_);
@@ -425,6 +424,22 @@ public:
       throw BackendError("Failed to activate the master: " + error_message(ret), Backend::Etherlab, ret);
     }
     log_domains();
+
+    // As with SOEM the devices are awaited in SafeOp, the master takes them there through Init with frames that carry
+    // no process data yet
+    bool safeop_reached = false;
+    {
+      const auto service = serve_requests();
+      safeop_reached = wait_for_device_state(
+          0, EthercatDeviceState::SafeOp,
+          params_.timeout_transition_preop +
+              transition_timeout(params_, EthercatDeviceState::PreOp, EthercatDeviceState::SafeOp),
+          true);
+    }
+    if (!safeop_reached) {
+      shutdown();
+      throw BackendError("Devices did not reach 'SAFE_OP' state - aborting activation", Backend::Etherlab);
+    }
 
     // Bus is now in activated state so the update method knows that it needs to wait for OPERATIONAL first
     update_bus_state(BusState::Activated);
@@ -1521,9 +1536,9 @@ private:
     return from_al_state(lowest);
   }
 
-  // Waits until the device, or every device for id 0, reached the state
+  // Waits until the device, or every device for id 0, reached the state, or Operational with or_operational
   bool wait_for_device_state(const DeviceId device_id, const EthercatDeviceState target_state,
-                             const std::chrono::milliseconds timeout)
+                             const std::chrono::milliseconds timeout, const bool or_operational = false)
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     const auto deadline = HighPrecisionClock::now() + timeout;
@@ -1534,7 +1549,8 @@ private:
           continue;
         }
         const auto al_state = read_al_state(id);
-        reached = al_state && from_al_state(*al_state) == target_state;
+        const auto state = al_state ? from_al_state(*al_state) : EthercatDeviceState::None;
+        reached = state == target_state || (or_operational && state == EthercatDeviceState::Operational);
       }
       if (reached) {
         // Reaching the requested state ends an error episode - a recurring error is logged again
