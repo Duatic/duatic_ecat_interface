@@ -361,14 +361,47 @@ struct EthercatBus::BackendImpl
     // As there is no way to properly determine the pdo map size before hand we let the user
     // externally configure the buffer size that we are using
     io_map_.resize(params_.pdo_buffer_size, 0);
-    // And then do the actual configuration
-    const int final_iomap_size = ecx_config_map_group(&context_.context, io_map_.data(), 0);
-    logging::info(logger_) << "IOMap size: " << final_iomap_size;
+    // And then do the actual configuration. The lock covers everything that touches SOEM's error list: the mapping
+    // does CoE accesses and other threads may poll mailboxes meanwhile. Release it before shutdown() or a throw
+    int final_iomap_size = 0;
+    std::optional<DeviceId> mismatching_device;
+    {
+      std::unique_lock<std::mutex> mapping_lock(mailbox_mutex_);
+      // Stale events are reported now, so they do not mix with the ones of the mapping
+      drain_mailbox_events();
+      final_iomap_size = ecx_config_map_group(&context_.context, io_map_.data(), 0);
+      drain_mailbox_events();
+      logging::info(logger_) << "IOMap size: " << final_iomap_size;
+
+      if (final_iomap_size <= static_cast<int>(params_.pdo_buffer_size)) {
+        for (uint16_t i = 1; i <= static_cast<uint16_t>(context_.ecatSlavecount_); i++) {
+          const auto& slave = context_.ecatSlavelist_[i];
+          logging::info(logger_) << "Device id " << i << ": Obytes=" << slave.Obytes << " Ibytes=" << slave.Ibytes
+                                 << " (Obits=" << slave.Obits << " Ibits=" << slave.Ibits << ")";
+          if ((slave.mbx_proto & ECT_MBXPROT_COE) != 0 && slave.Obits == 0 && slave.Ibits == 0) {
+            logging::warning(logger_) << "Device id " << i
+                                      << ": CoE device without process data: mapping read failed or device has none";
+          }
+        }
+        for (uint16_t i = 1; i <= static_cast<uint16_t>(context_.ecatSlavecount_); i++) {
+          if (!verify_process_data_mapping(i)) {
+            mismatching_device = i;
+            break;
+          }
+        }
+      }
+    }
 
     if (final_iomap_size > static_cast<int>(params_.pdo_buffer_size)) {
       shutdown();
       throw BackendError("Calculated pdo size is: " + std::to_string(final_iomap_size) +
                          " whereas the configured buffer size is: " + std::to_string(params_.pdo_buffer_size));
+    }
+    if (mismatching_device) {
+      shutdown();
+      throw BackendError("Process data mapping of device " + std::to_string(*mismatching_device) +
+                             " does not match the ESC registers",
+                         Backend::SOEM);
     }
 
     // Setup distributed clock. The lock covers everything that touches SOEM's error list: other threads may push
@@ -1591,6 +1624,66 @@ private:
                               << std::hex << etohs(expected.StartAddr) << "/" << std::dec << etohs(expected.SMlength)
                               << (active(expected) ? " (active)" : " (inactive)");
       matches = false;
+    }
+    return matches;
+  }
+
+  /// Reads the process data SyncManagers and the FMMUs back and logs where they differ from what SOEM computed.
+  /// Call with mailbox_mutex_ held.
+  bool verify_process_data_mapping(const DeviceId device_id)
+  {
+    const auto& slave = context_.ecatSlavelist_[device_id];
+    const auto read_register = [&](const uint16_t address, const uint16_t size, void* data) {
+      for (int attempt = 0; attempt < 3; attempt++) {
+        if (ecx_FPRD(&context_.ecat_port, slave.configadr, address, size, data, EC_TIMEOUTRET) > 0) {
+          return true;
+        }
+      }
+      return false;
+    };
+    // The activate register is the third byte of the flags, its bit 0 enables the SyncManager
+    const auto active = [](const ec_smt& sm) { return ((etohl(sm.SMflags) >> 16) & 0x01) != 0; };
+    bool matches = true;
+    for (std::size_t sm_index = 2; sm_index < EC_MAXSM; sm_index++) {
+      const ec_smt& expected = slave.SM[sm_index];
+      if ((slave.SMtype[sm_index] != 3 && slave.SMtype[sm_index] != 4) || expected.SMlength == 0) {
+        continue;
+      }
+      ec_smt actual{};
+      if (!read_register(static_cast<uint16_t>(ECT_REG_SM0 + sm_index * sizeof(ec_smt)), sizeof(actual), &actual)) {
+        logging::error(logger_) << "Device id " << device_id << ": failed to read back SM" << sm_index;
+        matches = false;
+        continue;
+      }
+      if (actual.StartAddr != expected.StartAddr || actual.SMlength != expected.SMlength ||
+          active(actual) != active(expected)) {
+        logging::error(logger_) << "Device id " << device_id << ": SM" << sm_index << " is 0x" << std::hex
+                                << etohs(actual.StartAddr) << "/" << std::dec << etohs(actual.SMlength)
+                                << (active(actual) ? " (active)" : " (inactive)") << " after configuring 0x" << std::hex
+                                << etohs(expected.StartAddr) << "/" << std::dec << etohs(expected.SMlength)
+                                << (active(expected) ? " (active)" : " (inactive)");
+        matches = false;
+      }
+    }
+    for (std::size_t n = 0; n < slave.FMMUunused && n < EC_MAXFMMU; n++) {
+      const ec_fmmut& expected = slave.FMMU[n];
+      ec_fmmut actual{};
+      if (!read_register(static_cast<uint16_t>(ECT_REG_FMMU0 + n * sizeof(ec_fmmut)), sizeof(actual), &actual)) {
+        logging::error(logger_) << "Device id " << device_id << ": failed to read back FMMU" << n;
+        matches = false;
+        continue;
+      }
+      if (actual.LogStart != expected.LogStart || actual.LogLength != expected.LogLength ||
+          actual.PhysStart != expected.PhysStart || actual.FMMUactive != expected.FMMUactive) {
+        logging::error(logger_) << "Device id " << device_id << ": FMMU" << n << " is logical 0x" << std::hex
+                                << etohl(actual.LogStart) << "/" << std::dec << etohs(actual.LogLength)
+                                << " physical 0x" << std::hex << etohs(actual.PhysStart) << std::dec << " active "
+                                << static_cast<int>(actual.FMMUactive) << " after configuring logical 0x" << std::hex
+                                << etohl(expected.LogStart) << "/" << std::dec << etohs(expected.LogLength)
+                                << " physical 0x" << std::hex << etohs(expected.PhysStart) << std::dec << " active "
+                                << static_cast<int>(expected.FMMUactive);
+        matches = false;
+      }
     }
     return matches;
   }
