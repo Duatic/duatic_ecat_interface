@@ -427,6 +427,7 @@ struct EthercatBus::BackendImpl
 
     // Reset activation timestamp (needed in case of bus restart)
     activation_start_tp_ = std::nullopt;
+    last_dc_time_ = std::chrono::nanoseconds{ 0 };
 
     // Now put all devices into safeop first (this is timewise non critical). This is the only SafeOp request: the
     // devices stay in PreOp until here, so the pdo mapping and the dc configuration are complete beforehand
@@ -1101,6 +1102,7 @@ private:
 
   // DC
   DCSyncController dc_sync_;
+  std::chrono::nanoseconds last_dc_time_{ 0 };
 
   // Diagnostics
   DiagnosticsSnapshot latest_diagnostics_;
@@ -1131,6 +1133,7 @@ private:
     // Stored outside the lock block so that the diagnostics can access it
     int wkc{ 0 };
     int expected_wkc{ 0 };
+    bool frame_received{ false };
 
     {  // Important to lock after update_write(), otherwise update_write will deadlock
       std::lock_guard<PriorityInheritingMutex> lock(pdo_update_mutex_);
@@ -1138,6 +1141,8 @@ private:
         logging::error(logger_) << "Failed to send process data";
       }
       wkc = ecx_receive_processdata(&context_.context, EC_TIMEOUTRET);
+      // EC_NOFRAME is -1: no frame arrived at all (WKC 0 means frames arrived but no slave answered)
+      frame_received = (wkc != EC_NOFRAME);
 
       expected_wkc = context_.context.grouplist[0].outputsWKC * 2 + context_.context.grouplist[0].inputsWKC;
       if (wkc < expected_wkc) {
@@ -1147,13 +1152,23 @@ private:
       // Run DC clock pi controller to calculate a correction factor which then can be used by executor to shift the
       // update rate
       if (params_.dc_enabled && context_.ecatSlavelist_[0].hasdc) {
-        update_rate_correction_factor = dc_sync_.update(std::chrono::nanoseconds{ context_.ecatDcTime_ });
+        const std::chrono::nanoseconds dc_time{ context_.ecatDcTime_ };
+        // DCtime grows every cycle. It stays unchanged when the frame carrying it was lost (SOEM change), and
+        // a stale value would wind up the controller's integral. The WKC is not used: a drive that is gone
+        // lowers it permanently while the reference clock is still received.
+        if (dc_time != last_dc_time_) {
+          update_rate_correction_factor = dc_sync_.update(dc_time);
+          last_dc_time_ = dc_time;
+        }
       }
     }  // Important to unlock here, otherwise update_read() will deadlock
 
     // Update the pdo state of every device
-    for (auto& device : devices_) {
-      owner_->dispatch_device_update_read(*device, now);
+    // Devices keep their last inputs and their old tx_pdo_last_read_time_ if no frame arrived
+    if (frame_received) {
+      for (auto& device : devices_) {
+        owner_->dispatch_device_update_read(*device, now);
+      }
     }
 
     // On older systems already this diagnostics has a measurable impact
