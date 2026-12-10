@@ -1071,10 +1071,12 @@ struct EthercatBus::BackendImpl
     return wait_for_states_locked(ids, target_state, timeout);
   }
 
+  // Reads the AL Status of all devices into the slave list and the diagnostics
   void update_device_states()
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     ecx_readstate(&context_.context);
+    mirror_device_states();
   }
 
   ec_state get_device_state(const DeviceId device_id)
@@ -1196,15 +1198,20 @@ struct EthercatBus::BackendImpl
                          Backend::SOEM);
     }
 
-    DiagnosticsSnapshot snapshot;
     if (force_update) {
-      update_diagnostics_fast(0, 0);
+      update_device_states();  // refreshes the device states of the diagnostics as well
       update_diagnostics_slow();
-      snapshot = latest_diagnostics_;
-    } else {
+    }
+    DiagnosticsSnapshot snapshot;
+    {
       std::lock_guard<std::mutex> lock(diagnostics_mutex_);
       snapshot = latest_diagnostics_;
     }
+    // The RT thread only counts, lock free: the counters join the snapshot here
+    snapshot.bus.frames_sent = frames_sent_.load(std::memory_order_relaxed);
+    snapshot.bus.frames_lost = frames_lost_.load(std::memory_order_relaxed);
+    snapshot.bus.wkc_mismatches = wkc_mismatches_.load(std::memory_order_relaxed);
+    snapshot.timestamp = HighPrecisionClock::now();
 
     // mailbox_status_ is never touched by the RT thread (see report_mailbox_event()'s callers),
     // so this stays entirely off the RT path - just a tiny, separately-guarded copy.
@@ -1273,6 +1280,11 @@ private:
   logging::LogThrottle low_wkc_throttle_{ std::chrono::seconds{ 1 } };
 
   // Diagnostics
+  // Counted by the RT thread (pdo_diagnostics), lock free; diagnostics() copies them into the snapshot
+  std::atomic<uint64_t> frames_sent_{ 0 };
+  std::atomic<uint64_t> frames_lost_{ 0 };
+  std::atomic<uint64_t> wkc_mismatches_{ 0 };
+  // Guarded by diagnostics_mutex_ - its bus counters stay unused, the atomics above are authoritative
   DiagnosticsSnapshot latest_diagnostics_;
   std::mutex diagnostics_mutex_;
   std::size_t current_selected_diagnostics_slave_ = 0;  // note this is starting at 0 (not device id index based)
@@ -1355,9 +1367,8 @@ private:
       }
     }
 
-    // On older systems already this diagnostics has a measurable impact
     if (is_diagnostics_enabled(params_.diagnostics.pdo_diagnostics)) {
-      update_diagnostics_fast(wkc, expected_wkc);
+      count_pdo_frame(wkc, expected_wkc);
     }
     return update_rate_correction_factor;
   }
@@ -1366,7 +1377,11 @@ private:
   {
     // Cheap (a handful of local syscalls, no bus traffic) - refresh every tick regardless of
     // DiagnosticsOptions, same as the one-time capture in initialize() this now supersedes.
-    latest_diagnostics_.bus.link_up = nic::is_up(params_.interface);
+    const bool link_up = nic::is_up(params_.interface);
+    {
+      std::lock_guard<std::mutex> lock(diagnostics_mutex_);
+      latest_diagnostics_.bus.link_up = link_up;
+    }
 
     if (std::unique_lock<std::mutex> lock(mailbox_mutex_, std::try_to_lock); lock.owns_lock()) {
       poll_mailboxes();
@@ -1425,41 +1440,34 @@ private:
            is_diagnostics_enabled(params_.diagnostics.esc_port_diagnostics);
   }
 
-  void update_diagnostics_fast(const int wkc, const int expected_wkc)
+  // RT thread: counts the frame in lock free counters, diagnostics() puts them into the snapshot
+  void count_pdo_frame(const int wkc, const int expected_wkc)
   {
-    // Update the internal diagnostics with:
-    latest_diagnostics_.timestamp = HighPrecisionClock::now();
-
-    // Case a slave did not answer
-    if (wkc >= 0 && wkc != expected_wkc) {
-      latest_diagnostics_.bus.wkc_mismatches += 1;
-    }
-    // Case a frame got lost or timeout or whatever
+    frames_sent_.fetch_add(1, std::memory_order_relaxed);
     if (wkc < 0) {
-      latest_diagnostics_.bus.frames_lost += 1;
+      // A frame got lost or timed out
+      frames_lost_.fetch_add(1, std::memory_order_relaxed);
+    } else if (wkc != expected_wkc) {
+      // A slave did not answer
+      wkc_mismatches_.fetch_add(1, std::memory_order_relaxed);
     }
-    // Simply count up how many frames we actually sent so far (PDO only)
-    latest_diagnostics_.bus.frames_sent += 1;
+  }
 
-    // now we use the cache data we have available
-    if (is_diagnostics_enabled(params_.diagnostics.esc_diagnostics)) {
-      // NOTE as all accesses before are simple access on x86 we only try to lock the diagnostics mutex at this point
-      // This is on some architectures a risk we accept it on purpose to improve the timing behavior of the RT loop
-      std::unique_lock<std::mutex> lock(diagnostics_mutex_, std::try_to_lock);
-      if (!lock.owns_lock()) {
-        return;
-      }
-      for (uint16_t i = 0; i < static_cast<uint16_t>(context_.ecatSlavecount_); i++) {
-        latest_diagnostics_.slaves[i].position = i + 1;
-        const uint16_t al_status = context_.ecatSlavelist_[i + 1].state;
-        latest_diagnostics_.slaves[i].al_status =
-            valid_al_status_code(al_status, context_.ecatSlavelist_[i + 1].ALstatuscode);
-        latest_diagnostics_.slaves[i].error_indication = has_error_indication(al_status);
-        latest_diagnostics_.slaves[i].state = map_from_soem_device_state(static_cast<ec_state>(al_status & 0x0F));
-        // SOEM never sets islost; a zero state means no answer at the last ecx_readstate(). A single lost readstate
-        // frame flips this for one cycle
-        latest_diagnostics_.slaves[i].online = (al_status & 0x0F) != 0;
-      }
+  // Copies the AL Status of all devices from the slave list into the diagnostics. The slave list only changes when the
+  // states are read, so this runs right after that. Call with state_mutex_ held.
+  void mirror_device_states()
+  {
+    std::lock_guard<std::mutex> lock(diagnostics_mutex_);
+    for (uint16_t i = 0; i < static_cast<uint16_t>(context_.ecatSlavecount_); i++) {
+      latest_diagnostics_.slaves[i].position = i + 1;
+      const uint16_t al_status = context_.ecatSlavelist_[i + 1].state;
+      latest_diagnostics_.slaves[i].al_status =
+          valid_al_status_code(al_status, context_.ecatSlavelist_[i + 1].ALstatuscode);
+      latest_diagnostics_.slaves[i].error_indication = has_error_indication(al_status);
+      latest_diagnostics_.slaves[i].state = map_from_soem_device_state(static_cast<ec_state>(al_status & 0x0F));
+      // SOEM never sets islost; a zero state means no answer at the last ecx_readstate(). A single lost readstate
+      // frame flips this until the next read
+      latest_diagnostics_.slaves[i].online = (al_status & 0x0F) != 0;
     }
   }
 
@@ -1485,7 +1493,7 @@ private:
 
     // Fast (struct copy only): diagnostics_mutex_ is held just long enough to publish the
     // result, consistent with its role for the rest of latest_diagnostics_.slaves (see
-    // update_diagnostics_fast()) - never held across the register reads above.
+    // mirror_device_states()) - never held across the register reads above.
     {
       std::lock_guard<std::mutex> lock(diagnostics_mutex_);
       latest_diagnostics_.slaves[current_selected_diagnostics_slave_].ports = ports;
