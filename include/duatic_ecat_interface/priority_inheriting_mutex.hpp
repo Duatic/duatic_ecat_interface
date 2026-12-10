@@ -42,7 +42,8 @@ namespace duatic::ecat_interface
 {
 
 /**
- * @brief A non-recursive mutex that donates the priority of a blocked waiter to the current owner
+ * @brief A mutex that donates the priority of a blocked waiter to the current owner, non-recursive unless constructed
+ * with PriorityInheritingMutex::Recursive
  * @note This only has an effect if the rt thread actually runs under SCHED_FIFO / SCHED_RR. Linux does not
  * propagate nice values between SCHED_OTHER threads, so under the default scheduler this behaves like std::mutex.
  */
@@ -51,23 +52,19 @@ class PriorityInheritingMutex
 public:
   using native_handle_type = pthread_mutex_t*;
 
-  PriorityInheritingMutex()
+  /// Tag for a mutex that its owner may lock again, released after as many unlocks as locks
+  struct Recursive
   {
-    pthread_mutexattr_t attr;
-    if (const int err = pthread_mutexattr_init(&attr); err != 0) {
-      throw std::system_error(err, std::system_category(), "pthread_mutexattr_init");
-    }
-    // Enables the kernel side rt-mutex handling (FUTEX_LOCK_PI on linux)
-    const int protocol_err = pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT);
-    const int init_err = (protocol_err == 0) ? pthread_mutex_init(&mutex_, &attr) : 0;
-    pthread_mutexattr_destroy(&attr);
+  };
 
-    if (protocol_err != 0) {
-      throw std::system_error(protocol_err, std::system_category(), "pthread_mutexattr_setprotocol(PRIO_INHERIT)");
-    }
-    if (init_err != 0) {
-      throw std::system_error(init_err, std::system_category(), "pthread_mutex_init");
-    }
+  /// Creates a non-recursive mutex
+  PriorityInheritingMutex() : PriorityInheritingMutex(PTHREAD_MUTEX_DEFAULT)
+  {
+  }
+
+  /// Creates a recursive mutex
+  explicit PriorityInheritingMutex(Recursive) : PriorityInheritingMutex(PTHREAD_MUTEX_RECURSIVE)
+  {
   }
 
   ~PriorityInheritingMutex()
@@ -115,6 +112,34 @@ public:
   }
 
 private:
+  /**
+   * @brief Creates the mutex
+   * @param type pthread mutex type, PTHREAD_MUTEX_DEFAULT or PTHREAD_MUTEX_RECURSIVE
+   */
+  explicit PriorityInheritingMutex(const int type)
+  {
+    pthread_mutexattr_t attr;
+    if (const int err = pthread_mutexattr_init(&attr); err != 0) {
+      throw std::system_error(err, std::system_category(), "pthread_mutexattr_init");
+    }
+    int err = pthread_mutexattr_settype(&attr, type);
+    const char* failed = "pthread_mutexattr_settype";
+    if (err == 0) {
+      // Enables the kernel side rt-mutex handling (FUTEX_LOCK_PI on linux)
+      err = pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT);
+      failed = "pthread_mutexattr_setprotocol(PRIO_INHERIT)";
+    }
+    if (err == 0) {
+      err = pthread_mutex_init(&mutex_, &attr);
+      failed = "pthread_mutex_init";
+    }
+    pthread_mutexattr_destroy(&attr);
+
+    if (err != 0) {
+      throw std::system_error(err, std::system_category(), failed);
+    }
+  }
+
   pthread_mutex_t mutex_{};
 };
 

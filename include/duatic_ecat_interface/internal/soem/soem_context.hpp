@@ -34,8 +34,24 @@
 
 #include <soem_vendor/ethercat.h>
 
+#include "duatic_ecat_interface/priority_inheriting_mutex.hpp"
+
 namespace duatic::ecat_interface::internal::soem
 {
+/**
+ * @brief Makes SOEM hold the token for every datagram it sends on the port, see ecx_setbuslock()
+ * @param port SOEM port the token serialises
+ * @param token recursive mutex, as the process data caller holds it while SOEM takes it again
+ * @return false if the process has the most ports with a bus lock already
+ */
+inline bool register_bus_token(ecx_portt& port, PriorityInheritingMutex& token)
+{
+  // The hooks run inside SOEM's C code, which an exception must not unwind
+  return ecx_setbuslock(
+             &port, [](void* arg) noexcept { static_cast<PriorityInheritingMutex*>(arg)->lock(); },
+             [](void* arg) noexcept { static_cast<PriorityInheritingMutex*>(arg)->unlock(); }, &token) != 0;
+}
+
 /**
  * @brief Simply wraps the some provided context into something more usable
  */

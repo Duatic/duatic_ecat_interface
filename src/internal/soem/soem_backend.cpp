@@ -87,6 +87,9 @@ struct EthercatBus::BackendImpl
     , logger_(logging::get_logger("SOEM-Backend"))
     , dc_sync_(params.dc_cycle_time, params_.master_send_offset)
   {
+    if (!register_bus_token(context_.ecat_port, bus_token_)) {
+      throw BackendError("Too many EtherCAT ports with a bus lock in this process", Backend::SOEM);
+    }
   }
 
   ~BackendImpl()
@@ -96,6 +99,7 @@ struct EthercatBus::BackendImpl
     } catch (const std::exception& ex) {
       logging::fatal() << "Exception during shutdown: " << ex.what();
     }
+    ecx_setbuslock(&context_.ecat_port, nullptr, nullptr, nullptr);
   }
 
   int initialize()
@@ -1072,6 +1076,9 @@ private:
 
   // Everything update thread related
   mutable PriorityInheritingMutex pdo_update_mutex_;
+  // Keeps frames of different threads off the bus at the same time: SOEM holds it for each datagram it sends, the
+  // update thread for the process data exchange. Recursive, as ecx_send_processdata() takes it again
+  PriorityInheritingMutex bus_token_{ PriorityInheritingMutex::Recursive{} };
   // SDO call sync
   std::mutex mailbox_mutex_;
   MailboxStatus mailbox_status_{};
@@ -1126,10 +1133,15 @@ private:
 
     {  // Important to lock after update_write(), otherwise update_write will deadlock
       std::lock_guard<PriorityInheritingMutex> lock(pdo_update_mutex_);
-      if (ecx_send_processdata(&context_.context) <= 0) {
+      int sent{ 0 };
+      {
+        std::lock_guard<PriorityInheritingMutex> bus_lock(bus_token_);
+        sent = ecx_send_processdata(&context_.context);
+        wkc = ecx_receive_processdata(&context_.context, EC_TIMEOUTRET);
+      }
+      if (sent <= 0) {
         logging::error(logger_) << "Failed to send process data";
       }
-      wkc = ecx_receive_processdata(&context_.context, EC_TIMEOUTRET);
 
       expected_wkc = context_.context.grouplist[0].outputsWKC * 2 + context_.context.grouplist[0].inputsWKC;
       if (wkc < expected_wkc) {
