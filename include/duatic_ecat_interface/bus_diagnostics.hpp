@@ -211,8 +211,8 @@ struct ESCStatus
 // than from any single slave's ESC.
 struct BusStatus
 {
-  // Physical link state of the master's own network interface (nic::is_up(): administratively
-  // up per SIOCGIFFLAGS, not a carrier/cable-present check). Distinct from any slave's
+  // Link state of the master's own network interface (nic::is_up(): up with a carrier per
+  // SIOCGIFFLAGS, so a pulled cable reads as down). Distinct from any slave's
   // ESCPortHealth::link_up. Captured once at initialize(), then refreshed every service-thread
   // tick (~every service_thread_update_rate, 2 ms by default) for as long as a SingleBusExecutor
   // is spinning - a cable pulled mid-run will show up here within about one tick. If no executor
