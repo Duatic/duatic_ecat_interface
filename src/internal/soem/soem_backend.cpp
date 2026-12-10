@@ -1610,6 +1610,9 @@ private:
     slave.mbx_l = word(1);
     slave.mbx_ro = word(2);
     slave.mbx_rl = word(3);
+    // The counter of the last mailbox read belongs to the mailbox that was just replaced. mbx_cnt (the counter of the
+    // mailbox sent) is kept: whether the drive accepts it continued is not confirmed on hardware
+    slave.mbx_rcnt = 0;
     return true;
   }
 
@@ -1635,6 +1638,7 @@ private:
     slave.mbx_l = etohs(slave.SM[0].SMlength);
     slave.mbx_ro = etohs(slave.SM[1].StartAddr);
     slave.mbx_rl = etohs(slave.SM[1].SMlength);
+    slave.mbx_rcnt = 0;  // see configure_bootstrap_mailbox()
   }
 
   /// Reads the mailbox SyncManagers back and logs where they differ from what was written. Call with state_mutex_ and
