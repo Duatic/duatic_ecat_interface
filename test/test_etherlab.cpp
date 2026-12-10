@@ -78,6 +78,25 @@ TEST(EtherlabState, TransitionTimeoutsFollowTheEsiTimeouts)
             std::chrono::milliseconds{ 10000 });
 }
 
+TEST(EtherlabCycling, OnlyARecentExchangeOfASpinningBusCounts)
+{
+  using internal::BusState;
+  constexpr std::chrono::nanoseconds timeout = std::chrono::milliseconds{ 100 };
+  constexpr int64_t now = 1'000'000'000;
+  constexpr int64_t recent = now - 1'000'000;
+  constexpr int64_t stale = now - 200'000'000;
+  EXPECT_TRUE(is_cycling(BusState::Operational, recent, now, timeout));
+  EXPECT_TRUE(is_cycling(BusState::Activated, recent, now, timeout));
+  EXPECT_TRUE(is_cycling(BusState::Operational, now - timeout.count(), now, timeout));
+  // A stopped or faulted cycle
+  EXPECT_FALSE(is_cycling(BusState::Operational, stale, now, timeout));
+  // Before the first update_rt()
+  EXPECT_FALSE(is_cycling(BusState::Activated, 0, now, timeout));
+  // update_rt() does not exchange in the other states, whatever the last exchange
+  EXPECT_FALSE(is_cycling(BusState::Configured, recent, now, timeout));
+  EXPECT_FALSE(is_cycling(BusState::ShuttingDown, recent, now, timeout));
+}
+
 TEST(EtherlabDomain, OnlyACompleteWorkingCounterIsValid)
 {
   EXPECT_TRUE(domain_valid(16, WorkingCounterState::Complete));

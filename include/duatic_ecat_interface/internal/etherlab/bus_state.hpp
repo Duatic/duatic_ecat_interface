@@ -41,6 +41,7 @@
 
 #include "duatic_ecat_interface/ethercat_bus.hpp"
 #include "duatic_ecat_interface/types.hpp"
+#include "duatic_ecat_interface/internal/bus_state.hpp"
 
 // Backend logic of the EtherLab backend that does not need the IgH headers
 namespace duatic::ecat_interface::internal::etherlab
@@ -131,6 +132,14 @@ inline std::chrono::milliseconds remaining(const HighPrecisionClock::time_point 
     return std::chrono::milliseconds{ 0 };
   }
   return std::chrono::ceil<std::chrono::milliseconds>(deadline - now);
+}
+
+// Whether update_rt() exchanges the frames: the bus cycles and its last exchange (0 before the first) is recent
+constexpr bool is_cycling(const BusState state, const int64_t last_exchange_ns, const int64_t now_ns,
+                          const std::chrono::nanoseconds liveness_timeout)
+{
+  return (state == BusState::Activated || state == BusState::Operational) && last_exchange_ns != 0 &&
+         now_ns - last_exchange_ns <= liveness_timeout.count();
 }
 
 // Working counter interpretation of a domain, the values of ec_wc_state_t

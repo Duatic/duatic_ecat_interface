@@ -48,6 +48,7 @@
 #include <mutex>         // NOLINT(build/include_order)
 #include <optional>      // NOLINT(build/include_order)
 #include <shared_mutex>  // NOLINT(build/include_order)
+#include <stop_token>    // NOLINT(build/include_order)
 #include <string>        // NOLINT(build/include_order)
 #include <system_error>  // NOLINT(build/include_order)
 #include <thread>        // NOLINT(build/include_order)
@@ -91,8 +92,11 @@ constexpr std::chrono::milliseconds state_poll_interval{ 1 };
 // Records of the CoE emergency ring of every device
 constexpr std::size_t emergency_ring_size = 16;
 
-// The master serves requests of an activated bus only through the cyclic frames, older frames mean nobody cycles
+// update_rt() counts as cycling while its last exchange is at most this old
 constexpr std::chrono::milliseconds cycle_liveness_timeout{ 100 };
+
+// Interval of the frames a request exchanges itself when the bus has no cycle time
+constexpr std::chrono::milliseconds request_frame_interval{ 1 };
 
 // Cycles over which the application time follows the reference clock
 constexpr int64_t application_time_tracking_cycles = 64;
@@ -284,7 +288,7 @@ public:
     if (!has_device_on_bus(device_id)) {
       throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::Etherlab);
     }
-    require_request_service();
+    const auto service = serve_requests();
     // Emergencies that arrive meanwhile are never the result of this access
     drain_emergencies();
 
@@ -335,7 +339,7 @@ public:
     if (!has_device_on_bus(device_id)) {
       throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::Etherlab);
     }
-    require_request_service();
+    const auto service = serve_requests();
     drain_emergencies();
 
     uint32_t abort_code = 0;
@@ -588,7 +592,7 @@ public:
     if (!has_device_on_bus(device_id)) {
       throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::Etherlab);
     }
-    require_request_service();
+    const auto service = serve_requests();
 
     ec_ioctl_slave_foe_t io{};
     set_foe_file_name(io, file_name);
@@ -623,7 +627,7 @@ public:
     if (!has_device_on_bus(device_id)) {
       throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::Etherlab);
     }
-    require_request_service();
+    const auto service = serve_requests();
 
     ec_ioctl_slave_foe_t io{};
     set_foe_file_name(io, file_name);
@@ -695,7 +699,6 @@ public:
     if (data.size() > std::numeric_limits<uint16_t>::max()) {
       throw std::logic_error("Requested data size too large");
     }
-    require_request_service();
 
     const bool success = read_register(device_id, address, data);
     return RegisterReadResult{
@@ -720,7 +723,7 @@ public:
     if (data.size() > std::numeric_limits<uint16_t>::max()) {
       throw std::logic_error("Requested data size too large");
     }
-    require_request_service();
+    const auto service = serve_requests();
 
     ec_ioctl_slave_reg_t io{};
     io.slave_position = position_of(device_id);
@@ -1107,6 +1110,7 @@ private:
     io.address = address;
     io.size = data.size();
     io.data = data.data();
+    const auto service = serve_requests();
     return device_ioctl(EC_IOCTL_SLAVE_REG_READ, &io) == 0;
   }
 
@@ -1438,26 +1442,49 @@ private:
     return static_cast<uint64_t>(now_ns + *app_time_offset_ns_);
   }
 
-  // The master serves mailbox and register requests of an activated bus through the cyclic frames only, a request
-  // nobody cycles for would block forever
-  bool requests_served() const
+  bool cycling() const
   {
-    if (!master_active_.load()) {
-      return true;
-    }
-    const auto last_exchange = last_exchange_ns_.load();
-    const auto now = to_nanoseconds(HighPrecisionClock::now());
-    return last_exchange != 0 &&
-           now - last_exchange <= std::chrono::duration_cast<std::chrono::nanoseconds>(cycle_liveness_timeout).count();
+    return is_cycling(get_bus_state(), last_exchange_ns_.load(), to_nanoseconds(HighPrecisionClock::now()),
+                      cycle_liveness_timeout);
   }
 
-  void require_request_service() const
+  // The diagnostics read registers only while the master is idle or update_rt() cycles, they never send frames
+  bool requests_served() const
   {
-    if (!requests_served()) {
-      throw BackendError("The EtherLab master serves requests of an activated bus through update_rt() only - spin the "
-                         "executor before accessing the devices",
-                         Backend::Etherlab);
+    return !master_active_.load() || cycling();
+  }
+
+  // Frames without process data while the master is active and update_rt() does not exchange any
+  void exchange_request_frames() const
+  {
+    if (!master_active_.load() || cycling()) {
+      return;
     }
+    std::lock_guard<PriorityInheritingMutex> lock(pdo_update_mutex_);
+    // A concurrent shutdown deactivated the master or update_rt() resumed
+    if (!master_active_.load() || cycling()) {
+      return;
+    }
+    ecrt_master_receive(master_);
+    ecrt_master_send(master_);
+  }
+
+  // Keeps the frames flowing until the returned thread is destroyed, so a blocking request of an active master ends
+  // within the master's protocol timeouts
+  std::jthread serve_requests() const
+  {
+    if (!master_active_.load()) {
+      return {};
+    }
+    const auto interval = params_.cycle_time > std::chrono::nanoseconds{ 0 } ?
+                              params_.cycle_time :
+                              std::chrono::nanoseconds{ request_frame_interval };
+    return std::jthread([this, interval](const std::stop_token& stop) {
+      while (!stop.stop_requested()) {
+        exchange_request_frames();
+        std::this_thread::sleep_for(interval);
+      }
+    });
   }
 
   bool request_device_state(const DeviceId device_id, const uint8_t al_state)
