@@ -98,7 +98,7 @@ static MailboxEvent make_mailbox_event(const ec_errort& e)
       ev.code = e.ErrorCode;
       ev.description = "Malformed mailbox packet";
       break;
-      // FoE reports its failures through the result of foe_read() / foe_write() (see foe.hpp), never
+      // FoE reports its failures through the result of SOEM's ecx_FOEread_ex() / ecx_FOEwrite_ex() (see foe.hpp), never
     // through the error list. These cases exist only to satisfy
     // -Wswitch-enum; reaching them means SOEM changed behaviour.
     case EC_ERR_TYPE_FOE_ERROR:

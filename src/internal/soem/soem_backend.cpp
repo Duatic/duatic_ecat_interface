@@ -732,8 +732,7 @@ struct EthercatBus::BackendImpl
     // Discard anything left over from an earlier access
     drain_mailbox_events();
 
-    internal::soem::SoemFoeMailbox mailbox(&context_.context, device_id);
-    const auto outcome = internal::soem::foe_write(mailbox, file_name, data);
+    const auto outcome = internal::soem::foe_write(&context_.context, device_id, file_name, data);
 
     // FoE carries no index/sub_index - the drain's optional checks skip those fields.
     const MailboxAccess access{ device_id, MailboxProtocol::FoE };
@@ -766,8 +765,7 @@ struct EthercatBus::BackendImpl
     // Discard anything left over from an earlier access
     drain_mailbox_events();
 
-    internal::soem::SoemFoeMailbox mailbox(&context_.context, device_id);
-    const auto outcome = internal::soem::foe_read(mailbox, file_name, buffer);
+    const auto outcome = internal::soem::foe_read(&context_.context, device_id, file_name, buffer);
 
     const MailboxAccess access{ device_id, MailboxProtocol::FoE };
     auto [event, failed] = finish_foe_access(access, outcome);
