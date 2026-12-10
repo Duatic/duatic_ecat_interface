@@ -234,6 +234,9 @@ public:
    * @throws BackendError if the bus is not initialized yet
    * @note thread safe
    * @note you can also read from devices which have not been added via "attach_device"
+   * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
+   * mailbox polls. If SDO latency matters, set a small timer slack on the calling thread
+   * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
    */
   SDOReadResult read_sdo_untyped(std::span<uint8_t> data, const DeviceId device_id, const SDOIndex index,
                                  const SDOSubIndex sub_index, bool check_size = true);
@@ -243,6 +246,9 @@ public:
    * @throws BackendError if the bus is not initialized yet
    * @note thread safe
    * @note you can also write to devices which have not been added via "attach_device"
+   * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
+   * mailbox polls. If SDO latency matters, set a small timer slack on the calling thread
+   * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
    */
   SDOWriteResult write_sdo_untyped(std::span<const uint8_t> data, const DeviceId device_id, const SDOIndex index,
                                    const SDOSubIndex sub_index);
@@ -306,6 +312,9 @@ public:
    * @warning The transfer holds the bus-wide mailbox mutex for its whole duration (a firmware flash can take
    * minutes). SDO/OD access to all other drives and the emergency poll wait until it is finished. Flashing is a
    * service operation: do it while the machine is not running.
+   * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
+   * mailbox polls. If transfer latency matters, set a small timer slack on the calling thread
+   * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
    * @note thread safe
    */
   FoEWriteResult foe_write(const DeviceId device_id, const std::string& file_name, std::span<const uint8_t> data);
@@ -314,6 +323,9 @@ public:
    * @warning The transfer holds the bus-wide mailbox mutex for its whole duration (a firmware flash can take
    * minutes). SDO/OD access to all other drives and the emergency poll wait until it is finished. Flashing is a
    * service operation: do it while the machine is not running.
+   * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
+   * mailbox polls. If transfer latency matters, set a small timer slack on the calling thread
+   * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
    * @note thread safe
    */
   FoEReadValue foe_read(const DeviceId device_id, const std::string& file_name, std::span<uint8_t> buffer);

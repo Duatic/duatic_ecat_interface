@@ -72,6 +72,9 @@ struct DiagnosticsOptions
   // Please note mailbox diagnostics related types are in the "types.hpp" header
   DiagnosticsLevel mailbox_diagnostics{ DiagnosticsLevel::Basic };
   // How often update_service() polls the input mailboxes, 0 disables the polling
+  // Every poll puts mailbox frames on the wire between the cyclic process data frames and delays the frame behind
+  // them by their wire time (estimate, unmeasured: about 20-30 us for 256 bytes at 100 Mbit). A coarser interval, the
+  // esc diagnostics levels below and 1 Gbit links reduce this jitter.
   std::chrono::milliseconds mailbox_poll_interval{ 100 };
   // Diagnostics related to esc (this is mostly tracking state changes of an esc)
   DiagnosticsLevel esc_diagnostics{ DiagnosticsLevel::Off };
