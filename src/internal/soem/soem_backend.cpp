@@ -1289,6 +1289,10 @@ private:
   DCSyncController dc_sync_;
   std::chrono::nanoseconds last_dc_time_{ 0 };
 
+  // Link-loss log lines of the RT thread: at most one per second each (RT thread only, no lock needed)
+  logging::LogThrottle send_failure_throttle_{ std::chrono::seconds{ 1 } };
+  logging::LogThrottle low_wkc_throttle_{ std::chrono::seconds{ 1 } };
+
   // Diagnostics
   DiagnosticsSnapshot latest_diagnostics_;
   std::mutex diagnostics_mutex_;
@@ -1323,7 +1327,7 @@ private:
     {  // Important to lock after update_write(), otherwise update_write will deadlock
       std::lock_guard<PriorityInheritingMutex> lock(pdo_update_mutex_);
       if (ecx_send_processdata(&context_.context) <= 0) {
-        logging::error(logger_) << "Failed to send process data";
+        logging::error(send_failure_throttle_, now, logger_, "Failed to send process data");
       }
       wkc = ecx_receive_processdata(&context_.context, EC_TIMEOUTRET);
       // EC_NOFRAME is -1: no frame arrived at all (WKC 0 means frames arrived but no slave answered)
@@ -1331,8 +1335,8 @@ private:
 
       expected_wkc = context_.context.grouplist[0].outputsWKC * 2 + context_.context.grouplist[0].inputsWKC;
       if (wkc < expected_wkc) {
-        logging::warning(logger_) << params_.interface << " Working counter too low (pdo): " << wkc
-                                  << " expected wkc: " << expected_wkc;
+        logging::warning(low_wkc_throttle_, now, logger_, "{} Working counter too low (pdo): {} expected wkc: {}",
+                         params_.interface, wkc, expected_wkc);
       }
       // Run DC clock pi controller to calculate a correction factor which then can be used by executor to shift the
       // update rate
