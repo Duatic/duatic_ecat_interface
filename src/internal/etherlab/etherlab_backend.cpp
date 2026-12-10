@@ -32,8 +32,8 @@
 
 #include "duatic_ecat_interface/ethercat_bus.hpp"
 
-#include <etherlab_master_vendor/ecrt.h>
-#include <etherlab_master_vendor/master/ioctl.h>
+#include <etherlab_master_vendor/ecrt.h>          // NOLINT(build/include_order)
+#include <etherlab_master_vendor/master/ioctl.h>  // NOLINT(build/include_order)
 
 #include <fcntl.h>      // NOLINT(build/include_order)
 #include <sys/ioctl.h>  // NOLINT(build/include_order)

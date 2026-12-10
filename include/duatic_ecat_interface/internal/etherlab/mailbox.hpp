@@ -36,7 +36,7 @@
 #include <array>
 #include <cerrno>
 #include <cstdint>
-#include <span>
+#include <span>  // NOLINT(build/include_order)
 #include <string>
 #include <string_view>
 #include <system_error>

@@ -36,7 +36,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <span>
+#include <span>  // NOLINT(build/include_order)
 #include <vector>
 
 #include "duatic_ecat_interface/ethercat_bus.hpp"
