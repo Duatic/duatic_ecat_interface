@@ -370,36 +370,62 @@ struct EthercatBus::BackendImpl
                          " whereas the configured buffer size is: " + std::to_string(params_.pdo_buffer_size));
     }
 
-    // Setup distributed clock
-    if (!ecx_configdc(&context_.context)) {
-      if (params_.dc_enabled) {
-        logger_.error("No devices with DC support found on the bus");
-        shutdown();
-        throw BackendError("No devices wiht DC support found on the bus but DC sync is enabled");
-      } else {
-        logger_.info("No devices with DC support found on the bus");
+    // Setup distributed clock. The lock covers everything that touches SOEM's error list: other threads may push
+    // events while this runs, and draining requires it
+    {
+      std::unique_lock<std::mutex> mailbox_lock(mailbox_mutex_);
+      // Earlier events (emergencies) must not look like DC errors
+      drain_mailbox_events();
+      if (!ecx_configdc(&context_.context)) {
+        if (ecx_iserror(&context_.context)) {
+          // SOEM reports a lost DC register access as packet error 1, which the backend turns into a mailbox event
+          // (ProtocolViolation, counted in mailbox_aborts). That is acceptable here: the entries are drained and
+          // logged right now, and the code has no DC specific meaning
+          drain_mailbox_events();
+          logger_.error("Distributed clock configuration failed: a register access was lost");
+          if (params_.dc_enabled) {
+            mailbox_lock.unlock();
+            shutdown();
+            throw BackendError("Distributed clock configuration failed", Backend::SOEM);
+          }
+          // Without DC the failure is not fatal - configdc() runs for every bus and used to ignore its failures
+          logger_.warning("Distributed clock is not enabled - continuing");
+        } else if (params_.dc_enabled) {
+          logger_.error("No devices with DC support found on the bus");
+          mailbox_lock.unlock();
+          shutdown();
+          throw BackendError("No devices wiht DC support found on the bus but DC sync is enabled");
+        } else {
+          logger_.info("No devices with DC support found on the bus");
+        }
       }
-    }
-    // ecx_configdc() has now measured each slave's DC propagation delay and port linkage
-    // regardless of whether dc_enabled/hasdc is set for it - capture that unconditionally, same
-    // as the topology fields captured in initialize().
-    for (uint16_t i = 1; i <= static_cast<uint16_t>(context_.ecatSlavecount_); i++) {
-      auto& topology = latest_diagnostics_.slaves[static_cast<std::size_t>(i - 1)].topology;
-      topology.parent_port = context_.ecatSlavelist_[i].parentport;
-      topology.entry_port = context_.ecatSlavelist_[i].entryport;
-      topology.propagation_delay_ns = context_.ecatSlavelist_[i].pdelay;
-      topology.dc_next = static_cast<DeviceId>(context_.ecatSlavelist_[i].DCnext);
-      topology.dc_previous = static_cast<DeviceId>(context_.ecatSlavelist_[i].DCprevious);
-      topology.dc_port_receive_time_ns = { context_.ecatSlavelist_[i].DCrtA, context_.ecatSlavelist_[i].DCrtB,
-                                           context_.ecatSlavelist_[i].DCrtC, context_.ecatSlavelist_[i].DCrtD };
-    }
-
-    // Setup dc sync (NOTE we only support sync0 at the moment)
-    if (params_.dc_enabled) {
+      // ecx_configdc() has now measured each slave's DC propagation delay and port linkage
+      // regardless of whether dc_enabled/hasdc is set for it - capture that unconditionally, same
+      // as the topology fields captured in initialize().
       for (uint16_t i = 1; i <= static_cast<uint16_t>(context_.ecatSlavecount_); i++) {
-        if (context_.ecatSlavelist_[i].hasdc) {
-          ecx_dcsync0(&context_.context, i, true, static_cast<uint32_t>(params_.dc_cycle_time.count()),
-                      static_cast<int32_t>(params_.dc_sync0_shift.count()));
+        auto& topology = latest_diagnostics_.slaves[static_cast<std::size_t>(i - 1)].topology;
+        topology.parent_port = context_.ecatSlavelist_[i].parentport;
+        topology.entry_port = context_.ecatSlavelist_[i].entryport;
+        topology.propagation_delay_ns = context_.ecatSlavelist_[i].pdelay;
+        topology.dc_next = static_cast<DeviceId>(context_.ecatSlavelist_[i].DCnext);
+        topology.dc_previous = static_cast<DeviceId>(context_.ecatSlavelist_[i].DCprevious);
+        topology.dc_port_receive_time_ns = { context_.ecatSlavelist_[i].DCrtA, context_.ecatSlavelist_[i].DCrtB,
+                                             context_.ecatSlavelist_[i].DCrtC, context_.ecatSlavelist_[i].DCrtD };
+      }
+
+      // Setup dc sync (NOTE we only support sync0 at the moment)
+      if (params_.dc_enabled) {
+        for (uint16_t i = 1; i <= static_cast<uint16_t>(context_.ecatSlavecount_); i++) {
+          if (context_.ecatSlavelist_[i].hasdc) {
+            if (ecx_dcsync0(&context_.context, i, true, static_cast<uint32_t>(params_.dc_cycle_time.count()),
+                            static_cast<int32_t>(params_.dc_sync0_shift.count())) <= 0 ||
+                !verify_sync0(i)) {
+              drain_mailbox_events();
+              mailbox_lock.unlock();
+              shutdown();
+              throw BackendError("SYNC0 setup failed on device " + std::to_string(i), Backend::SOEM);
+            }
+          }
         }
       }
     }
@@ -826,6 +852,42 @@ struct EthercatBus::BackendImpl
     return ecx_FPWRw(&context_.ecat_port, device.configadr, ECT_REG_ALCTL,
                      htoes(al_control_request(target_state, device.state, device_emulation_[device_id])),
                      EC_TIMEOUTRET3) > 0;
+  }
+
+  // Reads back SYNC0 activation and cycle time of a device after ecx_dcsync0(). Each read is retried, one lost frame
+  // must not abort start-up
+  bool verify_sync0(const uint16_t slave)
+  {
+    const auto read_back = [&](const uint16_t reg, const char* name, void* data, const uint16_t size) {
+      for (int attempt = 0; attempt < 3; attempt++) {
+        if (ecx_FPRD(&context_.ecat_port, context_.ecatSlavelist_[slave].configadr, reg, size, data, EC_TIMEOUTRET) >
+            0) {
+          return true;
+        }
+      }
+      logging::error(logger_) << "Device id " << slave << ": could not read back " << name;
+      return false;
+    };
+    uint8_t sync_act = 0;
+    if (!read_back(ECT_REG_DCSYNCACT, "SYNC0 activation (0x0981)", &sync_act, sizeof(sync_act))) {
+      return false;
+    }
+    if (sync_act != 0x03) {
+      logging::error(logger_) << "Device id " << slave << ": SYNC0 activation (0x0981) reads 0x" << std::hex
+                              << static_cast<int>(sync_act) << " but 0x3 was written";
+      return false;
+    }
+    uint32_t cycle = 0;
+    if (!read_back(ECT_REG_DCCYCLE0, "SYNC0 cycle time (0x09A0)", &cycle, sizeof(cycle))) {
+      return false;
+    }
+    const auto expected = static_cast<uint32_t>(params_.dc_cycle_time.count());
+    if (etohl(cycle) != expected) {
+      logging::error(logger_) << "Device id " << slave << ": SYNC0 cycle time (0x09A0) reads 0x" << std::hex
+                              << etohl(cycle) << " but 0x" << expected << " was written";
+      return false;
+    }
+    return true;
   }
 
   // Reads which devices emulate their AL Status - the ESC loads this from the SII at power-up
