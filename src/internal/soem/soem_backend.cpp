@@ -38,6 +38,7 @@
 #include <atomic>     // NOLINT(build/include_order)
 #include <cstring>    // NOLINT(build/include_order)
 #include <optional>   // NOLINT(build/include_order)
+#include <vector>     // NOLINT(build/include_order)
 #include <sstream>    // NOLINT(build/include_order)
 
 #include <duatic_message_logger/log.hpp>
@@ -167,8 +168,8 @@ struct EthercatBus::BackendImpl
     update_bus_state(BusState::Initialized);
 
     // ecx_config_init() does not evaluate whether the devices reached Init
-    if (!wait_for_device_target_state(0, ec_state::EC_STATE_INIT,
-                                      remaining(init_request_tp + params_.timeout_transition_back_to_init))) {
+    if (!wait_for_all_devices_target_state(ec_state::EC_STATE_INIT,
+                                           remaining(init_request_tp + params_.timeout_transition_back_to_init))) {
       log_state_change_failure(0, ec_state::EC_STATE_INIT);
       shutdown();
       throw BackendError("Devices did not reach 'INIT' state - aborting initialization", Backend::SOEM);
@@ -188,7 +189,7 @@ struct EthercatBus::BackendImpl
 
     const auto preop_deadline = HighPrecisionClock::now() + params_.timeout_transition_preop;
     if (!set_device_target_state(0, ec_state::EC_STATE_PRE_OP) ||
-        !wait_for_device_target_state(0, ec_state::EC_STATE_PRE_OP, remaining(preop_deadline))) {
+        !wait_for_all_devices_target_state(ec_state::EC_STATE_PRE_OP, remaining(preop_deadline))) {
       log_state_change_failure(0, ec_state::EC_STATE_PRE_OP);
       shutdown();
       throw BackendError("Devices did not reach 'PRE_OP' state - aborting initialization", Backend::SOEM);
@@ -473,6 +474,7 @@ struct EthercatBus::BackendImpl
       if (!wait_for_device_target_state(device->get_device_id(), ec_state::EC_STATE_SAFE_OP,
                                         remaining(safeop_deadline))) {
         const auto device_id = device->get_device_id();
+        log_state_change_failure(device_id, ec_state::EC_STATE_SAFE_OP);
         shutdown();
         throw BackendError("Device " + std::to_string(device_id) +
                                " did not reach 'SAFE_OP' state - aborting activation",
@@ -530,9 +532,9 @@ struct EthercatBus::BackendImpl
     for (const auto& device : devices_) {
       set_device_target_state(device->get_device_id(), ec_state::EC_STATE_PRE_OP);
     }
-    // Note: using device id 0 waits for all devices on the bus
-    wait_for_device_target_state(
-        0, ec_state::EC_STATE_PRE_OP,
+    // Note: waits for all devices that answer
+    wait_for_all_devices_target_state(
+        ec_state::EC_STATE_PRE_OP,
         transition_timeout(params_, ec_state::EC_STATE_OPERATIONAL, ec_state::EC_STATE_PRE_OP));
 
     {
@@ -846,12 +848,21 @@ struct EthercatBus::BackendImpl
     // AL Control is written directly: the Ack Flag shares its bit with the Error Flag, so the request must not be
     // stored in the slave list, which only ever holds the AL Status read from the device
     const auto& device = context_.ecatSlavelist_[device_id];
+    if (device.state == 0) {
+      // a zero state means the last ecx_readstate() got no answer from this device
+      refresh_device_state(device_id);
+    }
     if (has_error_indication(device.state)) {
       log_acknowledged_al_status_code(device_id, device.ALstatuscode);
     }
-    return ecx_FPWRw(&context_.ecat_port, device.configadr, ECT_REG_ALCTL,
-                     htoes(al_control_request(target_state, device.state, device_emulation_[device_id])),
-                     EC_TIMEOUTRET3) > 0;
+    // The write is idempotent, so a lost frame is retried (each attempt can take up to EC_TIMEOUTRET3)
+    const auto request = htoes(al_control_request(target_state, device.state, device_emulation_[device_id]));
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      if (ecx_FPWRw(&context_.ecat_port, device.configadr, ECT_REG_ALCTL, request, EC_TIMEOUTRET3) > 0) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // Reads back SYNC0 activation and cycle time of a device after ecx_dcsync0(). Each read is retried, one lost frame
@@ -945,19 +956,94 @@ struct EthercatBus::BackendImpl
     }
   }
 
+  // Reads AL Status and AL Status Code of a device into the slave list; false if the device did not answer.
+  // Call with state_mutex_ held.
+  bool refresh_device_state(const DeviceId device_id)
+  {
+    auto& slave = context_.ecatSlavelist_[device_id];
+    ec_alstatust status{};
+    if (ecx_FPRD(&context_.ecat_port, slave.configadr, ECT_REG_ALSTAT, sizeof(status), &status, EC_TIMEOUTRET) <= 0) {
+      return false;
+    }
+    slave.state = etohs(status.alstatus);
+    slave.ALstatuscode = etohs(status.alstatuscode);
+    return true;
+  }
+
+  // Waits until every device in `ids` is in `target_state` without the Error Flag, or has refused the request, or
+  // stopped answering, or the deadline passed. Call with state_mutex_ held. True only if all reached it.
+  bool wait_for_states_locked(const std::vector<DeviceId>& ids, const ec_state target_state,
+                              const std::chrono::milliseconds timeout)
+  {
+    constexpr int max_failed_reads = 50;  // consecutive reads without an answer before a device is given up
+
+    struct Entry
+    {
+      DeviceId id;
+      RefusalWatch watch;
+      int failed_reads;
+      bool done;
+      bool reached;
+    };
+
+    std::vector<Entry> entries;
+    for (const auto id : ids) {
+      const auto& slave = context_.ecatSlavelist_[id];
+      entries.push_back(Entry{ id, RefusalWatch{ slave.state, slave.ALstatuscode }, 0, false, false });
+    }
+    const auto deadline = HighPrecisionClock::now() + timeout;
+    do {
+      bool all_done = true;
+      for (auto& entry : entries) {
+        if (entry.done) {
+          continue;
+        }
+        if (!refresh_device_state(entry.id)) {
+          if (++entry.failed_reads >= max_failed_reads) {
+            entry.done = true;  // a gone device must not hold the others up
+          }
+        } else {
+          entry.failed_reads = 0;
+          const auto& slave = context_.ecatSlavelist_[entry.id];
+          if ((slave.state & 0x0F) == target_state && !has_error_indication(slave.state)) {
+            entry.done = true;
+            entry.reached = true;
+            // Reaching the requested state ends an error episode - a recurring error is logged again
+            last_acknowledged_al_status_codes_[entry.id] = 0;
+          } else if (entry.watch.refused(slave.state, slave.ALstatuscode)) {
+            entry.done = true;
+          }
+        }
+        all_done = all_done && entry.done;
+      }
+      if (all_done) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
+    } while (HighPrecisionClock::now() < deadline);
+    return std::all_of(entries.begin(), entries.end(), [](const Entry& e) { return e.reached; });
+  }
+
   bool wait_for_device_target_state(const DeviceId device_id, ec_state target_state,
                                     const std::chrono::milliseconds timeout)
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    const auto timeout_us = static_cast<int>(std::chrono::microseconds(timeout).count());
-    if (ecx_statecheck(&context_.context, device_id, target_state, timeout_us) != target_state) {
-      return false;
+    if (device_id == 0) {
+      // all devices as one broadcast read (public set_device_state(0, ...) keeps this)
+      const auto timeout_us = static_cast<int>(std::chrono::microseconds(timeout).count());
+      return ecx_statecheck(&context_.context, 0, target_state, timeout_us) == target_state;
     }
-    // Reaching the requested state ends an error episode - a recurring error is logged again
-    if (device_id != 0) {
-      last_acknowledged_al_status_codes_[device_id] = 0;
+    return wait_for_states_locked({ device_id }, target_state, timeout);
+  }
+
+  bool wait_for_all_devices_target_state(const ec_state target_state, const std::chrono::milliseconds timeout)
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    std::vector<DeviceId> ids;
+    for (int i = 1; i <= context_.ecatSlavecount_; ++i) {
+      ids.push_back(static_cast<DeviceId>(i));
     }
-    return true;
+    return wait_for_states_locked(ids, target_state, timeout);
   }
 
   void update_device_states()
@@ -1338,7 +1424,9 @@ private:
             valid_al_status_code(al_status, context_.ecatSlavelist_[i + 1].ALstatuscode);
         latest_diagnostics_.slaves[i].error_indication = has_error_indication(al_status);
         latest_diagnostics_.slaves[i].state = map_from_soem_device_state(static_cast<ec_state>(al_status & 0x0F));
-        latest_diagnostics_.slaves[i].online = !context_.ecatSlavelist_[i + 1].islost;
+        // SOEM never sets islost; a zero state means no answer at the last ecx_readstate(). A single lost readstate
+        // frame flips this for one cycle
+        latest_diagnostics_.slaves[i].online = (al_status & 0x0F) != 0;
       }
     }
   }

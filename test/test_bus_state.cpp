@@ -144,3 +144,47 @@ TEST(PdiControl, DeviceEmulationIsBit0Of0x0141)
   EXPECT_FALSE(has_device_emulation(0x00FF));
   EXPECT_FALSE(has_device_emulation(0xFE00));
 }
+
+TEST(RefusalWatch, FlagClearBeforeAndSetOnFirstReadIsRefused)
+{
+  RefusalWatch watch(EC_STATE_PRE_OP, 0);
+  EXPECT_TRUE(watch.refused(static_cast<uint16_t>(EC_STATE_PRE_OP | EC_STATE_ERROR), 0x0014));
+}
+
+TEST(RefusalWatch, StickyFlagWithSameCodeIsNotRefused)
+{
+  RefusalWatch watch(static_cast<uint16_t>(EC_STATE_PRE_OP | EC_STATE_ERROR), 0x0014);
+  const auto status = static_cast<uint16_t>(EC_STATE_PRE_OP | EC_STATE_ERROR);
+  EXPECT_FALSE(watch.refused(status, 0x0014));
+  EXPECT_FALSE(watch.refused(status, 0x0014));
+}
+
+TEST(RefusalWatch, FlagClearedAndRaisedAgainIsRefused)
+{
+  RefusalWatch watch(static_cast<uint16_t>(EC_STATE_PRE_OP | EC_STATE_ERROR), 0x0014);
+  const auto flagged = static_cast<uint16_t>(EC_STATE_PRE_OP | EC_STATE_ERROR);
+  EXPECT_FALSE(watch.refused(flagged, 0x0014));
+  EXPECT_FALSE(watch.refused(EC_STATE_PRE_OP, 0));
+  EXPECT_TRUE(watch.refused(flagged, 0x0014));
+}
+
+TEST(RefusalWatch, DifferentNonZeroCodeIsRefused)
+{
+  RefusalWatch watch(static_cast<uint16_t>(EC_STATE_PRE_OP | EC_STATE_ERROR), 0x0014);
+  EXPECT_TRUE(watch.refused(static_cast<uint16_t>(EC_STATE_PRE_OP | EC_STATE_ERROR), 0x001B));
+}
+
+TEST(RefusalWatch, FlagNeverSetIsNeverRefused)
+{
+  RefusalWatch watch(EC_STATE_PRE_OP, 0);
+  EXPECT_FALSE(watch.refused(EC_STATE_PRE_OP, 0));
+  EXPECT_FALSE(watch.refused(EC_STATE_SAFE_OP, 0));
+}
+
+TEST(RefusalWatch, UnknownCodeBeforeWaitsForTheClear)
+{
+  RefusalWatch watch(static_cast<uint16_t>(EC_STATE_PRE_OP | EC_STATE_ERROR), 0);
+  const auto flagged = static_cast<uint16_t>(EC_STATE_PRE_OP | EC_STATE_ERROR);
+  EXPECT_FALSE(watch.refused(flagged, 0));
+  EXPECT_FALSE(watch.refused(flagged, 0x0014));
+}

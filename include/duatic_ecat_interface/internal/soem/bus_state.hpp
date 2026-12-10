@@ -151,6 +151,36 @@ constexpr bool has_error_indication(const uint16_t al_status)
   return (al_status & EC_STATE_ERROR) != 0;
 }
 
+// Decides from successive AL Status reads whether a state request was refused. The Error Flag is sticky until it is
+// acknowledged. Constructed with the AL Status (flag and code) seen right BEFORE the request: a flag that was
+// already set then says nothing; a flag that was clear before the request and is set afterwards, or a flag that was
+// seen cleared and rose again, is a refusal (ETG.1000.6 5.3.2 / Table 10, 103).
+class RefusalWatch
+{
+public:
+  RefusalWatch(const uint16_t al_status_before, const uint16_t al_status_code_before)
+    : seen_clear_(!has_error_indication(al_status_before)), code_before_(al_status_code_before)
+  {
+  }
+
+  bool refused(const uint16_t al_status, const uint16_t al_status_code)
+  {
+    if (!has_error_indication(al_status)) {
+      seen_clear_ = true;
+      return false;
+    }
+    if (seen_clear_) {
+      return true;
+    }
+    // flag set before the request and not seen cleared since: only a different non-zero code is a new refusal
+    return code_before_ != 0 && al_status_code != 0 && al_status_code != code_before_;
+  }
+
+private:
+  bool seen_clear_;
+  uint16_t code_before_;
+};
+
 // Device emulation bit of the 16 bit PDI Control register 0x0140: 0x0141.0 "Copy R1 to R3" (ETG.1000.4 Table 35),
 // set if the ESC emulates the AL Status by copying AL Control (ETG.1000.6 Table 13 "Strict AL Control")
 constexpr uint16_t PDI_CONTROL_DEVICE_EMULATION = 0x0100;
