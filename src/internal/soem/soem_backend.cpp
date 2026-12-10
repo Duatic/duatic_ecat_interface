@@ -122,6 +122,10 @@ struct EthercatBus::BackendImpl
     const auto init_request_tp = HighPrecisionClock::now();
     const int device_count = ecx_config_init(&context_.context, FALSE);
     if (device_count <= 0) {
+      // ecx_config_init() also returns 0 when a device was found but its node address could not be set
+      if (context_.ecatSlavecount_ > 0) {
+        throw BackendError("Node address setup failed for the devices found on the bus", Backend::SOEM, device_count);
+      }
       throw BackendError("No devices found on the bus", Backend::SOEM, device_count);
     }
 
