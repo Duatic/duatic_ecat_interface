@@ -30,6 +30,11 @@
  * D-33415 Verl, Germany (www.beckhoff.com).
  */
 #pragma once
+#include <iomanip>
+#include <sstream>
+#include <string>
+#include <string_view>
+
 #include "duatic_ecat_interface/internal/soem/soem_context.hpp"
 #include "duatic_ecat_interface/types.hpp"
 
@@ -123,6 +128,20 @@ static MailboxEvent make_mailbox_event(const ec_errort& e)
       break;
   }
   return ev;
+}
+
+/// Describes a packet error SOEM pushed while it configured the bus: the node address, SII, FMMU, mapping and DC
+/// set-up report their failures this way. `stage` names the configuration step. The index is a register address for
+/// the register accesses and an object index for the CoE mapping; it is left out when SOEM did not name one.
+inline std::string describe_configuration_error(const ec_errort& e, const std::string_view stage)
+{
+  std::ostringstream text;
+  text << "Device id " << e.Slave << ": " << stage << " failed";
+  if (e.Index != 0) {
+    text << " at 0x" << std::hex << std::setfill('0') << std::setw(4) << e.Index << std::dec;
+  }
+  text << " (code " << e.ErrorCode << ")";
+  return text.str();
 }
 
 static MailboxEvent make_timeout_event(const MailboxAccess& acc)

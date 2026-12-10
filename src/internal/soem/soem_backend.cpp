@@ -121,6 +121,11 @@ struct EthercatBus::BackendImpl
     // This discovers devices - it requests Init from all devices by a broadcast first
     const auto init_request_tp = HighPrecisionClock::now();
     const int device_count = ecx_config_init(&context_.context, FALSE);
+    {
+      // Failed register accesses of the configuration are reported now, with their device and register
+      std::lock_guard<std::mutex> lock(mailbox_mutex_);
+      drain_configuration_errors("bus configuration");
+    }
     if (device_count <= 0) {
       // ecx_config_init() also returns 0 when a device was found but its node address could not be set
       if (context_.ecatSlavecount_ > 0) {
@@ -374,7 +379,7 @@ struct EthercatBus::BackendImpl
       // Stale events are reported now, so they do not mix with the ones of the mapping
       drain_mailbox_events();
       final_iomap_size = ecx_config_map_group(&context_.context, io_map_.data(), 0);
-      drain_mailbox_events();
+      drain_configuration_errors("process data mapping");
       logging::info(logger_) << "IOMap size: " << final_iomap_size;
 
       if (final_iomap_size <= static_cast<int>(params_.pdo_buffer_size)) {
@@ -416,10 +421,8 @@ struct EthercatBus::BackendImpl
       drain_mailbox_events();
       if (!ecx_configdc(&context_.context)) {
         if (ecx_iserror(&context_.context)) {
-          // SOEM reports a lost DC register access as packet error 1, which the backend turns into a mailbox event
-          // (ProtocolViolation, counted in mailbox_aborts). That is acceptable here: the entries are drained and
-          // logged right now, and the code has no DC specific meaning
-          drain_mailbox_events();
+          // SOEM reports a lost DC register access as a packet error naming the device and the register
+          drain_configuration_errors("DC configuration");
           logger_.error("Distributed clock configuration failed: a register access was lost");
           if (params_.dc_enabled) {
             mailbox_lock.unlock();
@@ -458,7 +461,7 @@ struct EthercatBus::BackendImpl
             if (ecx_dcsync0(&context_.context, i, true, static_cast<uint32_t>(params_.dc_cycle_time.count()),
                             static_cast<int32_t>(params_.dc_sync0_shift.count())) <= 0 ||
                 !verify_sync0(i)) {
-              drain_mailbox_events();
+              drain_configuration_errors("SYNC0 setup");
               mailbox_lock.unlock();
               shutdown();
               throw BackendError("SYNC0 setup failed on device " + std::to_string(i), Backend::SOEM);
@@ -1769,6 +1772,22 @@ private:
   {
     ec_errort raw{};
     while (ecx_poperror(&context_.context, &raw)) {
+      report_unsolicited_event(make_mailbox_event(raw));
+    }
+  }
+
+  /// Empties SOEM's error list after a configuration step. The packet errors SOEM pushes when a register access of the
+  /// configuration fails are logged with their device and address, not counted as mailbox events; everything else
+  /// (CoE aborts, emergencies during the mapping) is handled like in drain_mailbox_events(). Call with mailbox_mutex_
+  /// held.
+  void drain_configuration_errors(const std::string_view stage)
+  {
+    ec_errort raw{};
+    while (ecx_poperror(&context_.context, &raw)) {
+      if (raw.Etype == EC_ERR_TYPE_PACKET_ERROR) {
+        logging::error(logger_) << describe_configuration_error(raw, stage);
+        continue;
+      }
       report_unsolicited_event(make_mailbox_event(raw));
     }
   }
