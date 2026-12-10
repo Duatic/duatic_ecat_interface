@@ -634,6 +634,17 @@ struct EthercatBus::BackendImpl
 
     ec_ODlistt od_list{};
 
+    // SOEM's error list is a ring that overwrites its oldest entries: drain it on every exit and inside the loops
+    struct DrainGuard
+    {
+      BackendImpl& self;
+
+      ~DrainGuard()
+      {
+        self.drain_mailbox_events();
+      }
+    } drain_guard{ *this };
+
     // 1. Read Object Dictionary list (top level objects)
     if (!ecx_readODlist(&context_.context, device_id, &od_list)) {
       throw DeviceNotFound("Failed to read OD list from device", Backend::SOEM);
@@ -642,7 +653,11 @@ struct EthercatBus::BackendImpl
     // 2. Iterate over objects
     for (int i = 0; i < od_list.Entries; ++i) {
       SDOEntry entry{};
-      ecx_readODdescription(&context_.context, static_cast<uint16_t>(i), &od_list);
+      if (ecx_readODdescription(&context_.context, static_cast<uint16_t>(i), &od_list) <= 0) {
+        // Keep the entry with its index only: SOEM left the other fields zero/empty
+        logging::debug(logger_) << "Could not read the OD description of index 0x" << std::hex << od_list.Index[i];
+        drain_mailbox_events();
+      }
       entry.index = static_cast<SDOIndex>(od_list.Index[i]);
       entry.obj_type = static_cast<SDOObjectCode>(od_list.ObjectCode[i]);
       entry.data_type = static_cast<DataType>(od_list.DataType[i]);
@@ -675,6 +690,7 @@ struct EthercatBus::BackendImpl
         }
 
         if (item_index < 0 || !ecx_readOE(&context_.context, static_cast<uint16_t>(item_index), &od_list, &oe_list)) {
+          drain_mailbox_events();
           continue;  // some objects may not support OE info
         }
 
