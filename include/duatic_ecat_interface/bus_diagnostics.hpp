@@ -74,12 +74,17 @@ struct DiagnosticsOptions
   // How often update_service() polls the input mailboxes, 0 disables the polling
   // Every poll puts mailbox frames on the wire between the cyclic process data frames and delays the frame behind
   // them by their wire time (estimate, unmeasured: about 20-30 us for 256 bytes at 100 Mbit). A coarser interval, the
-  // esc diagnostics levels below and 1 Gbit links reduce this jitter.
+  // esc diagnostics settings below and 1 Gbit links reduce this jitter.
   std::chrono::milliseconds mailbox_poll_interval{ 100 };
   // Diagnostics related to esc (this is mostly tracking state changes of an esc)
   DiagnosticsLevel esc_diagnostics{ DiagnosticsLevel::Off };
   // Diagnostics related to every port of an esc (very expensive diagnostics)
   DiagnosticsLevel esc_port_diagnostics{ DiagnosticsLevel::Off };
+  // How often update_service() reads the esc diagnostics (the device states with esc_diagnostics, one device's port
+  // registers per read with esc_port_diagnostics, so a round over all devices takes devices * interval). Every read
+  // puts frames on the wire between the cyclic process data frames, like the mailbox poll above. 0 reads on every
+  // service thread spin.
+  std::chrono::milliseconds esc_diagnostics_interval{ 10 };
 };
 
 /**
