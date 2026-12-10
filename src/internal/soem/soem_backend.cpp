@@ -246,8 +246,7 @@ struct EthercatBus::BackendImpl
     drain_mailbox_events();
 
     // Depending on the current bus state we need to handle SDO access differently
-    // When the bus is up and running we should enqueue and SDO access into the main update thread
-    // otherwise we can simply directly perform the operation
+    // The SDO access runs inline on the calling thread, guarded by the mailbox mutex, whatever the bus state
     const int requested_size = static_cast<int>(data.size());
 
     // Directly perform the read
@@ -1477,8 +1476,8 @@ private:
       if (context_.ecatSlavelist_[i].mbx_rl == 0) {
         continue;
       }
-      // Timeout 0 makes ecx_mbxreceive read the status and the mailbox once: with a timeout it keeps reading the
-      // emptied mailbox after an emergency, and the repeat requests that triggers deliver the emergency again
+      // Timeout 0 makes ecx_mbxreceive do one pass (status and mailbox once): with a timeout it would also wait for
+      // further mailboxes after one that was handled here (an emergency)
       ec_mbxbuft mbx;
       ec_clearmbx(&mbx);
       ecx_mbxreceive(&context_.context, i, &mbx, 0);
