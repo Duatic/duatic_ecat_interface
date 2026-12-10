@@ -110,6 +110,12 @@ struct EthercatBus::BackendImpl
     if (get_bus_state() != BusState::PreInit) {
       throw BackendError("Bus is already initialized", Backend::SOEM);
     }
+    if (params_.pdo_receive_timeout && params_.pdo_receive_timeout->count() <= 0) {
+      throw BackendError("The process data receive timeout must be positive", Backend::SOEM);
+    }
+    pdo_receive_timeout_us_ = static_cast<int>(effective_pdo_receive_timeout(params_).count());
+    logging::info(logger_) << "Process data receive timeout: " << pdo_receive_timeout_us_ << " us";
+
     // Initialize the context - this initializes the passed ethernet interface
     if (const auto ec = ecx_init(&context_.context, params_.interface.c_str()); ec <= 0) {
       throw BackendError("Failed to open interface: " + params_.interface + " Run as root!", Backend::SOEM, ec);
@@ -1228,6 +1234,8 @@ private:
   EthercatContext context_;
   // Memory where SOEM will store its pdos aftwards
   std::vector<uint8_t> io_map_;
+  // How long one cycle waits for its process data frames (set in initialize())
+  int pdo_receive_timeout_us_{ EC_TIMEOUTRET };
   std::atomic<BusState> state_{ BusState::PreInit };
   std::optional<HighPrecisionTimeStamp> activation_start_tp_{};
   std::optional<HighPrecisionTimeStamp> last_mailbox_poll_tp_{};
@@ -1316,7 +1324,7 @@ private:
       if (ecx_send_processdata(&context_.context) <= 0) {
         logging::error(send_failure_throttle_, now, logger_, "Failed to send process data");
       }
-      wkc = ecx_receive_processdata(&context_.context, EC_TIMEOUTRET);
+      wkc = ecx_receive_processdata(&context_.context, pdo_receive_timeout_us_);
       // EC_NOFRAME is -1: no frame arrived at all (WKC 0 means frames arrived but no slave answered)
       frame_received = (wkc != EC_NOFRAME);
 

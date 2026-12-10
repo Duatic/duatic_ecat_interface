@@ -32,6 +32,8 @@
 
 #pragma once
 
+#include <algorithm>
+
 #include "duatic_ecat_interface/ethercat_bus.hpp"
 
 #include <soem_vendor/ethercat.h>  // NOLINT(build/include_order)
@@ -143,6 +145,22 @@ inline std::chrono::milliseconds transition_timeout(const EthercatBus::Parameter
     default:
       return params.timeout_transition_back_to_init;
   }
+}
+
+// How long one cycle waits for its process data frames: the configured value, otherwise 3/4 of the cycle time but at
+// most EC_TIMEOUTRET (the SOEM default, also used without a cycle time) - a lost frame then does not overrun the cycle
+inline std::chrono::microseconds effective_pdo_receive_timeout(const EthercatBus::Parameters& params)
+{
+  using std::chrono::microseconds;
+  if (params.pdo_receive_timeout) {
+    return *params.pdo_receive_timeout;
+  }
+  const microseconds default_timeout{ EC_TIMEOUTRET };
+  if (params.dc_cycle_time <= std::chrono::nanoseconds{ 0 }) {
+    return default_timeout;
+  }
+  const auto derived = std::chrono::duration_cast<microseconds>(params.dc_cycle_time * 3 / 4);
+  return std::clamp(derived, microseconds{ 1 }, default_timeout);
 }
 
 // The Error Flag of an AL Status (ETG.1000.6 5.3.2)

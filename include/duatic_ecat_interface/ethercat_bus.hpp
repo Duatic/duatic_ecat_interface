@@ -36,6 +36,7 @@
 #include <vector>
 #include <cstdint>
 #include <chrono>
+#include <optional>
 #include <string>
 
 #include <duatic_message_logger/log.hpp>
@@ -128,6 +129,10 @@ public:
 
     // Configure various diagnostic options related to the bus
     DiagnosticsOptions diagnostics{};
+
+    // How long one cycle waits for its process data frames to come back. A lost frame costs this much of the cycle.
+    // Unset: 3/4 of dc_cycle_time, at most 2 ms (SOEM's default, also used when there is no cycle time)
+    std::optional<std::chrono::microseconds> pdo_receive_timeout{};
   };
 
   explicit EthercatBus(const Parameters& params);

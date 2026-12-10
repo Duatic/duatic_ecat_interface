@@ -188,3 +188,30 @@ TEST(RefusalWatch, UnknownCodeBeforeWaitsForTheClear)
   EXPECT_FALSE(watch.refused(flagged, 0));
   EXPECT_FALSE(watch.refused(flagged, 0x0014));
 }
+
+TEST(PdoReceiveTimeout, IsThreeQuartersOfTheCycleTime)
+{
+  EthercatBus::Parameters params;
+  params.dc_cycle_time = std::chrono::milliseconds{ 1 };
+  EXPECT_EQ(effective_pdo_receive_timeout(params), std::chrono::microseconds{ 750 });
+}
+
+TEST(PdoReceiveTimeout, IsCappedAtTheSoemDefault)
+{
+  EthercatBus::Parameters params;
+  params.dc_cycle_time = std::chrono::milliseconds{ 4 };
+  EXPECT_EQ(effective_pdo_receive_timeout(params), std::chrono::microseconds{ 2000 });
+}
+
+TEST(PdoReceiveTimeout, KeepsTheSoemDefaultWithoutACycleTime)
+{
+  EXPECT_EQ(effective_pdo_receive_timeout(EthercatBus::Parameters{}), std::chrono::microseconds{ 2000 });
+}
+
+TEST(PdoReceiveTimeout, ConfiguredValueWins)
+{
+  EthercatBus::Parameters params;
+  params.dc_cycle_time = std::chrono::milliseconds{ 1 };
+  params.pdo_receive_timeout = std::chrono::microseconds{ 300 };
+  EXPECT_EQ(effective_pdo_receive_timeout(params), std::chrono::microseconds{ 300 });
+}
