@@ -193,6 +193,12 @@ struct ESCStatus
   // for the port diagnostics
   HighPrecisionTimeStamp ports_update_timestamp;
 
+  // Raw register 0x092C "System Time Difference" of the DC unit (ETG.1500 5.13.3), from the last successful read in
+  // the slow diagnostics path: bit 31 = sign, bits 30:0 = absolute difference in ns (ESC datasheet layout).
+  // Updated only while esc_diagnostics and esc_port_diagnostics are enabled; 0 until measured (a measured 0 and
+  // "not yet measured" are indistinguishable) and for slaves without DC.
+  uint32_t dc_system_time_difference{ 0 };
+
   // This slave's position in the physical chain - see DeviceTopology's own doc comment for the
   // two-phase validity caveat.
   DeviceTopology topology{};

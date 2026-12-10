@@ -1479,6 +1479,15 @@ private:
     // Slow (bus round-trip via ecx_FPRD): computed into locals, no lock held.
     const auto ports = read_slave_port_diagnostics(config_adr);
 
+    // DC slaves only: raw System Time Difference (see ESCStatus::dc_system_time_difference)
+    constexpr uint16_t DC_SYSTEM_TIME_DIFFERENCE = 0x092C;  // 4 bytes
+    uint32_t diff_raw = 0;
+    bool diff_ok = false;
+    if (context_.ecatSlavelist_[current_selected_diagnostics_slave_ + 1].hasdc) {
+      diff_ok = ecx_FPRD(&context_.ecat_port, config_adr, DC_SYSTEM_TIME_DIFFERENCE, sizeof(diff_raw), &diff_raw,
+                         EC_TIMEOUTRET) > 0;
+    }
+
     // Fast (struct copy only): diagnostics_mutex_ is held just long enough to publish the
     // result, consistent with its role for the rest of latest_diagnostics_.slaves (see
     // update_diagnostics_fast()) - never held across the register reads above.
@@ -1487,6 +1496,9 @@ private:
       latest_diagnostics_.slaves[current_selected_diagnostics_slave_].ports = ports;
       latest_diagnostics_.slaves[current_selected_diagnostics_slave_].ports_update_timestamp =
           HighPrecisionClock::now();
+      if (diff_ok) {
+        latest_diagnostics_.slaves[current_selected_diagnostics_slave_].dc_system_time_difference = etohl(diff_raw);
+      }
     }
     current_selected_diagnostics_slave_ += 1;
   }
