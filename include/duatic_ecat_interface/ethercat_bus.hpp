@@ -303,11 +303,17 @@ public:
   bool change_device_state(const DeviceId device_id, const EthercatDeviceState target_state, bool blocking = true);
   /**
    * @brief foe_write - perform a file write via ethercat
+   * @warning The transfer holds the bus-wide mailbox mutex for its whole duration (a firmware flash can take
+   * minutes). SDO/OD access to all other drives and the emergency poll wait until it is finished. Flashing is a
+   * service operation: do it while the machine is not running.
    * @note thread safe
    */
   FoEWriteResult foe_write(const DeviceId device_id, const std::string& file_name, std::span<const uint8_t> data);
   /**
    * @brief foe_read - perform a file read via ethercat
+   * @warning The transfer holds the bus-wide mailbox mutex for its whole duration (a firmware flash can take
+   * minutes). SDO/OD access to all other drives and the emergency poll wait until it is finished. Flashing is a
+   * service operation: do it while the machine is not running.
    * @note thread safe
    */
   FoEReadValue foe_read(const DeviceId device_id, const std::string& file_name, std::span<uint8_t> buffer);
