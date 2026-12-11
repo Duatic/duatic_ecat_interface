@@ -265,6 +265,9 @@ struct MailboxEvent
   /// Rendered by the backend, since only it can decode its own codes.
   std::string description{};
 
+  /// Text the device supplied with the event, e.g. the text of an FoE error packet. Empty if there is none.
+  std::string device_text{};
+
   /// A real device fault, as opposed to a fault-cleared notification.
   bool is_device_fault() const
   {
@@ -472,7 +475,13 @@ inline std::ostream& operator<<(std::ostream& os, const DataType type)
 struct FoEWriteResult
 {
   bool success{ false };
+  /// Working counter of the last mailbox frame of the transfer, 0 if the device did not answer. Look at `success` and
+  /// `mailbox_diagnostics` for the reason of a failure, they carry the device's FoE error code.
   int working_counter{ 0 };
+  /// Bytes the device acknowledged
+  std::size_t bytes_transferred{ 0 };
+  /// Number of the last data packet the device acknowledged, 0 if none
+  uint32_t packet_number{ 0 };
 
   std::optional<MailboxEvent> mailbox_diagnostics{};
 
@@ -485,8 +494,11 @@ struct FoEWriteResult
 struct FoEReadResult
 {
   bool success{ false };
+  /// Working counter of the last mailbox frame of the transfer, 0 if the device did not answer
   int working_counter{ 0 };
   std::size_t actual_read_size{ 0 };
+  /// Number of the last data packet received, 0 if none
+  uint32_t packet_number{ 0 };
 
   std::optional<MailboxEvent> mailbox_diagnostics{};
 

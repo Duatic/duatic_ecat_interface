@@ -54,7 +54,7 @@ bool is_up(const std::string interface_name)
 
   bool up = false;
   if (::ioctl(fd, SIOCGIFFLAGS, &ifr) == 0)
-    up = (ifr.ifr_flags & IFF_UP) != 0;
+    up = (ifr.ifr_flags & IFF_UP) != 0 && (ifr.ifr_flags & IFF_RUNNING) != 0;
 
   ::close(fd);
   return up;

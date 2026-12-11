@@ -11,6 +11,14 @@ A multibackend C++20 EtherCAT®¹ master library.
 This library supports different EtherCAT® master library backends depending on the users need.
 
 
+## Timing notes
+
+Mailbox (SDO, FoE, emergency polling) and diagnostics frames are interleaved with the cyclic process data frames on the
+wire. A large frame delays the frame behind it by its wire time (estimate, not measured: about 20-30 us for 256 bytes
+at 100 Mbit). The levers are a coarser `mailbox_poll_interval`, coarser or disabled diagnostics, and 1 Gbit links.
+Blocking mailbox calls sleep 200 us between status polls on the caller's thread; a small timer slack on that thread
+(`prctl(PR_SET_TIMERSLACK, 1000)`) shortens the sleep. These effects are unconfirmed on hardware.
+
 # License
 
 The contents are licensed under the BSD-3-Clause  [license](LICENSE).\
