@@ -91,6 +91,8 @@ public:
 
     spinning_ = true;
     rt_thread_ = std::jthread([&](std::stop_token stoken) {
+      // A fixed name lets system tools find the EtherCAT thread.
+      pthread_setname_np(pthread_self(), "ecat_bus");
       try {
         if (!set_realtime_priority(params_.realtime_priority, params_.desired_cpu_core)) {
           logging::error(logger_) << "Failed to set realtime priority of spin thread - run as root or configure "
