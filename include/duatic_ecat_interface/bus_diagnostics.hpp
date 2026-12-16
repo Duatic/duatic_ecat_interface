@@ -72,11 +72,19 @@ struct DiagnosticsOptions
   // Please note mailbox diagnostics related types are in the "types.hpp" header
   DiagnosticsLevel mailbox_diagnostics{ DiagnosticsLevel::Basic };
   // How often update_service() polls the input mailboxes, 0 disables the polling
+  // Every poll puts mailbox frames on the wire between the cyclic process data frames and delays the frame behind
+  // them by their wire time (estimate, unmeasured: about 20-30 us for 256 bytes at 100 Mbit). A coarser interval, the
+  // esc diagnostics settings below and 1 Gbit links reduce this jitter.
   std::chrono::milliseconds mailbox_poll_interval{ 100 };
   // Diagnostics related to esc (this is mostly tracking state changes of an esc)
   DiagnosticsLevel esc_diagnostics{ DiagnosticsLevel::Off };
   // Diagnostics related to every port of an esc (very expensive diagnostics)
   DiagnosticsLevel esc_port_diagnostics{ DiagnosticsLevel::Off };
+  // How often update_service() reads the esc diagnostics (the device states with esc_diagnostics, one device's port
+  // registers per read with esc_port_diagnostics, so a round over all devices takes devices * interval). Every read
+  // puts frames on the wire between the cyclic process data frames, like the mailbox poll above. 0 reads on every
+  // service thread spin.
+  std::chrono::milliseconds esc_diagnostics_interval{ 10 };
 };
 
 /**
@@ -193,6 +201,12 @@ struct ESCStatus
   // for the port diagnostics
   HighPrecisionTimeStamp ports_update_timestamp;
 
+  // Raw register 0x092C "System Time Difference" of the DC unit (ETG.1500 5.13.3), from the last successful read in
+  // the slow diagnostics path: bit 31 = sign, bits 30:0 = absolute difference in ns (ESC datasheet layout).
+  // Updated only while esc_diagnostics and esc_port_diagnostics are enabled; 0 until measured (a measured 0 and
+  // "not yet measured" are indistinguishable) and for slaves without DC.
+  uint32_t dc_system_time_difference{ 0 };
+
   // This slave's position in the physical chain - see DeviceTopology's own doc comment for the
   // two-phase validity caveat.
   DeviceTopology topology{};
@@ -202,8 +216,8 @@ struct ESCStatus
 // than from any single slave's ESC.
 struct BusStatus
 {
-  // Physical link state of the master's own network interface (nic::is_up(): administratively
-  // up per SIOCGIFFLAGS, not a carrier/cable-present check). Distinct from any slave's
+  // Link state of the master's own network interface (nic::is_up(): up with a carrier per
+  // SIOCGIFFLAGS, so a pulled cable reads as down). Distinct from any slave's
   // ESCPortHealth::link_up. Captured once at initialize(), then refreshed every service-thread
   // tick (~every service_thread_update_rate, 2 ms by default) for as long as a SingleBusExecutor
   // is spinning - a cable pulled mid-run will show up here within about one tick. If no executor

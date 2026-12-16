@@ -34,6 +34,7 @@
 
 #include <cstdint>
 
+#include "duatic_ecat_interface/internal/soem/mailbox.hpp"
 #include "duatic_ecat_interface/types.hpp"
 
 using namespace duatic::ecat_interface;  // NOLINT(build/namespaces)
@@ -62,4 +63,23 @@ TEST(MailboxEvent, OtherEventsAreNotMissingObjects)
   EXPECT_FALSE(make_event(MailboxProtocol::CoE, MailboxEventKind::Abort, 0x06010000).is_missing_object());
   EXPECT_FALSE(make_event(MailboxProtocol::CoE, MailboxEventKind::Timeout, 0x06020000).is_missing_object());
   EXPECT_FALSE(make_event(MailboxProtocol::SoE, MailboxEventKind::Abort, 0x06020000).is_missing_object());
+}
+
+TEST(ConfigurationError, NamesDeviceStageRegisterAndCode)
+{
+  ec_errort error{};
+  error.Slave = 3;
+  error.Index = 0x0920;
+  error.ErrorCode = 1;
+  EXPECT_EQ(internal::soem::describe_configuration_error(error, "DC configuration"), "Device id 3: DC configuration "
+                                                                                     "failed at 0x0920 (code 1)");
+}
+
+TEST(ConfigurationError, LeavesOutTheAddressWhenSoemNamedNone)
+{
+  ec_errort error{};
+  error.Slave = 2;
+  error.ErrorCode = 10;
+  EXPECT_EQ(internal::soem::describe_configuration_error(error, "bus configuration"), "Device id 2: bus configuration "
+                                                                                      "failed (code 10)");
 }

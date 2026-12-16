@@ -38,6 +38,7 @@
 #include <atomic>     // NOLINT(build/include_order)
 #include <cstring>    // NOLINT(build/include_order)
 #include <optional>   // NOLINT(build/include_order)
+#include <vector>     // NOLINT(build/include_order)
 #include <sstream>    // NOLINT(build/include_order)
 
 #include <duatic_message_logger/log.hpp>
@@ -52,6 +53,8 @@
 #include "duatic_ecat_interface/internal/backend_impl.hpp"
 #include "duatic_ecat_interface/internal/soem/soem_context.hpp"
 #include "duatic_ecat_interface/internal/soem/bus_state.hpp"
+#include "duatic_ecat_interface/internal/soem/esc_registers.hpp"
+#include "duatic_ecat_interface/internal/soem/foe.hpp"
 #include "duatic_ecat_interface/internal/soem/mailbox.hpp"
 #include "duatic_ecat_interface/internal/nic.hpp"
 #include "duatic_ecat_interface/internal/network.hpp"
@@ -73,6 +76,10 @@ std::string describe_failure(const std::optional<MailboxEvent>& event)
 {
   if (!event) {
     return "unknown reason";
+  }
+  // An FoE description already names the drive's code
+  if (event->protocol == MailboxProtocol::FoE) {
+    return event->description;
   }
   std::ostringstream description;
   description << event->description << " (code 0x" << std::hex << event->code << ")";
@@ -103,6 +110,12 @@ struct EthercatBus::BackendImpl
     if (get_bus_state() != BusState::PreInit) {
       throw BackendError("Bus is already initialized", Backend::SOEM);
     }
+    if (params_.pdo_receive_timeout && params_.pdo_receive_timeout->count() <= 0) {
+      throw BackendError("The process data receive timeout must be positive", Backend::SOEM);
+    }
+    pdo_receive_timeout_us_ = static_cast<int>(effective_pdo_receive_timeout(params_).count());
+    logging::info(logger_) << "Process data receive timeout: " << pdo_receive_timeout_us_ << " us";
+
     // Initialize the context - this initializes the passed ethernet interface
     if (const auto ec = ecx_init(&context_.context, params_.interface.c_str()); ec <= 0) {
       throw BackendError("Failed to open interface: " + params_.interface + " Run as root!", Backend::SOEM, ec);
@@ -115,7 +128,16 @@ struct EthercatBus::BackendImpl
     // This discovers devices - it requests Init from all devices by a broadcast first
     const auto init_request_tp = HighPrecisionClock::now();
     const int device_count = ecx_config_init(&context_.context, FALSE);
+    {
+      // Failed register accesses of the configuration are reported now, with their device and register
+      std::lock_guard<std::mutex> lock(mailbox_mutex_);
+      drain_configuration_errors("bus configuration");
+    }
     if (device_count <= 0) {
+      // ecx_config_init() also returns 0 when a device was found but its node address could not be set
+      if (context_.ecatSlavecount_ > 0) {
+        throw BackendError("Node address setup failed for the devices found on the bus", Backend::SOEM, device_count);
+      }
       throw BackendError("No devices found on the bus", Backend::SOEM, device_count);
     }
 
@@ -162,8 +184,8 @@ struct EthercatBus::BackendImpl
     update_bus_state(BusState::Initialized);
 
     // ecx_config_init() does not evaluate whether the devices reached Init
-    if (!wait_for_device_target_state(0, ec_state::EC_STATE_INIT,
-                                      remaining(init_request_tp + params_.timeout_transition_back_to_init))) {
+    if (!wait_for_all_devices_target_state(ec_state::EC_STATE_INIT,
+                                           remaining(init_request_tp + params_.timeout_transition_back_to_init))) {
       log_state_change_failure(0, ec_state::EC_STATE_INIT);
       shutdown();
       throw BackendError("Devices did not reach 'INIT' state - aborting initialization", Backend::SOEM);
@@ -183,7 +205,7 @@ struct EthercatBus::BackendImpl
 
     const auto preop_deadline = HighPrecisionClock::now() + params_.timeout_transition_preop;
     if (!set_device_target_state(0, ec_state::EC_STATE_PRE_OP) ||
-        !wait_for_device_target_state(0, ec_state::EC_STATE_PRE_OP, remaining(preop_deadline))) {
+        !wait_for_all_devices_target_state(ec_state::EC_STATE_PRE_OP, remaining(preop_deadline))) {
       log_state_change_failure(0, ec_state::EC_STATE_PRE_OP);
       shutdown();
       throw BackendError("Devices did not reach 'PRE_OP' state - aborting initialization", Backend::SOEM);
@@ -229,20 +251,14 @@ struct EthercatBus::BackendImpl
     // operation In this case simply false is returned
 
     std::lock_guard<std::mutex> lock(mailbox_mutex_);
-    // Only perform operations on an initialized bus
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Backend not initialized - cannot perform SDO operations", Backend::SOEM);
-    }
-    // And only on devices that are actually on the bus
-    if (!has_device_on_bus(device_id)) {
-      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    // Only on an initialized bus and on devices that are actually on the bus
+    require_accessible("SDO operations");
+    require_device_on_bus(device_id);
     // Discard currently existing mailbox events that are unrelated to this access
     drain_mailbox_events();
 
     // Depending on the current bus state we need to handle SDO access differently
-    // When the bus is up and running we should enqueue and SDO access into the main update thread
-    // otherwise we can simply directly perform the operation
+    // The SDO access runs inline on the calling thread, guarded by the mailbox mutex, whatever the bus state
     const int requested_size = static_cast<int>(data.size());
 
     // Directly perform the read
@@ -289,14 +305,9 @@ struct EthercatBus::BackendImpl
                                    const SDOSubIndex sub_index = 0, const int timeout = EC_TIMEOUTRXM)
   {
     std::lock_guard<std::mutex> lock(mailbox_mutex_);
-    // Only perform operations on an initialized bus
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Backend not initialized - cannot perform SDO operations", Backend::SOEM);
-    }
-    // And only on devices that are actually on the bus
-    if (!has_device_on_bus(device_id)) {
-      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    // Only on an initialized bus and on devices that are actually on the bus
+    require_accessible("SDO operations");
+    require_device_on_bus(device_id);
 
     // Discard currently existing mailbox events that are unrelated to this access
     drain_mailbox_events();
@@ -356,46 +367,103 @@ struct EthercatBus::BackendImpl
     // As there is no way to properly determine the pdo map size before hand we let the user
     // externally configure the buffer size that we are using
     io_map_.resize(params_.pdo_buffer_size, 0);
-    // And then do the actual configuration
-    const int final_iomap_size = ecx_config_map_group(&context_.context, io_map_.data(), 0);
-    logging::info(logger_) << "IOMap size: " << final_iomap_size;
+    // And then do the actual configuration. The lock covers everything that touches SOEM's error list: the mapping
+    // does CoE accesses and other threads may poll mailboxes meanwhile. Release it before shutdown() or a throw
+    int final_iomap_size = 0;
+    std::optional<DeviceId> mismatching_device;
+    {
+      std::unique_lock<std::mutex> mapping_lock(mailbox_mutex_);
+      // Stale events are reported now, so they do not mix with the ones of the mapping
+      drain_mailbox_events();
+      final_iomap_size = ecx_config_map_group(&context_.context, io_map_.data(), 0);
+      drain_configuration_errors("process data mapping");
+      logging::info(logger_) << "IOMap size: " << final_iomap_size;
+
+      if (final_iomap_size <= static_cast<int>(params_.pdo_buffer_size)) {
+        for (uint16_t i = 1; i <= static_cast<uint16_t>(context_.ecatSlavecount_); i++) {
+          const auto& slave = context_.ecatSlavelist_[i];
+          logging::info(logger_) << "Device id " << i << ": Obytes=" << slave.Obytes << " Ibytes=" << slave.Ibytes
+                                 << " (Obits=" << slave.Obits << " Ibits=" << slave.Ibits << ")";
+          if ((slave.mbx_proto & ECT_MBXPROT_COE) != 0 && slave.Obits == 0 && slave.Ibits == 0) {
+            logging::warning(logger_) << "Device id " << i
+                                      << ": CoE device without process data: mapping read failed or device has none";
+          }
+        }
+        for (uint16_t i = 1; i <= static_cast<uint16_t>(context_.ecatSlavecount_); i++) {
+          if (!verify_process_data_mapping(i)) {
+            mismatching_device = i;
+            break;
+          }
+        }
+      }
+    }
 
     if (final_iomap_size > static_cast<int>(params_.pdo_buffer_size)) {
       shutdown();
       throw BackendError("Calculated pdo size is: " + std::to_string(final_iomap_size) +
                          " whereas the configured buffer size is: " + std::to_string(params_.pdo_buffer_size));
     }
+    if (mismatching_device) {
+      shutdown();
+      throw BackendError("Process data mapping of device " + std::to_string(*mismatching_device) +
+                             " does not match the ESC registers",
+                         Backend::SOEM);
+    }
 
-    // Setup distributed clock
-    if (!ecx_configdc(&context_.context)) {
-      if (params_.dc_enabled) {
-        logger_.error("No devices with DC support found on the bus");
-        shutdown();
-        throw BackendError("No devices wiht DC support found on the bus but DC sync is enabled");
-      } else {
-        logger_.info("No devices with DC support found on the bus");
+    // Setup distributed clock. The lock covers everything that touches SOEM's error list: other threads may push
+    // events while this runs, and draining requires it
+    {
+      std::unique_lock<std::mutex> mailbox_lock(mailbox_mutex_);
+      // Earlier events (emergencies) must not look like DC errors
+      drain_mailbox_events();
+      if (!ecx_configdc(&context_.context)) {
+        if (ecx_iserror(&context_.context)) {
+          // SOEM reports a lost DC register access as a packet error naming the device and the register
+          drain_configuration_errors("DC configuration");
+          logger_.error("Distributed clock configuration failed: a register access was lost");
+          if (params_.dc_enabled) {
+            mailbox_lock.unlock();
+            shutdown();
+            throw BackendError("Distributed clock configuration failed", Backend::SOEM);
+          }
+          // Without DC the failure is not fatal - configdc() runs for every bus and used to ignore its failures
+          logger_.warning("Distributed clock is not enabled - continuing");
+        } else if (params_.dc_enabled) {
+          logger_.error("No devices with DC support found on the bus");
+          mailbox_lock.unlock();
+          shutdown();
+          throw BackendError("No devices wiht DC support found on the bus but DC sync is enabled");
+        } else {
+          logger_.info("No devices with DC support found on the bus");
+        }
       }
-    }
-    // ecx_configdc() has now measured each slave's DC propagation delay and port linkage
-    // regardless of whether dc_enabled/hasdc is set for it - capture that unconditionally, same
-    // as the topology fields captured in initialize().
-    for (uint16_t i = 1; i <= static_cast<uint16_t>(context_.ecatSlavecount_); i++) {
-      auto& topology = latest_diagnostics_.slaves[static_cast<std::size_t>(i - 1)].topology;
-      topology.parent_port = context_.ecatSlavelist_[i].parentport;
-      topology.entry_port = context_.ecatSlavelist_[i].entryport;
-      topology.propagation_delay_ns = context_.ecatSlavelist_[i].pdelay;
-      topology.dc_next = static_cast<DeviceId>(context_.ecatSlavelist_[i].DCnext);
-      topology.dc_previous = static_cast<DeviceId>(context_.ecatSlavelist_[i].DCprevious);
-      topology.dc_port_receive_time_ns = { context_.ecatSlavelist_[i].DCrtA, context_.ecatSlavelist_[i].DCrtB,
-                                           context_.ecatSlavelist_[i].DCrtC, context_.ecatSlavelist_[i].DCrtD };
-    }
-
-    // Setup dc sync (NOTE we only support sync0 at the moment)
-    if (params_.dc_enabled) {
+      // ecx_configdc() has now measured each slave's DC propagation delay and port linkage
+      // regardless of whether dc_enabled/hasdc is set for it - capture that unconditionally, same
+      // as the topology fields captured in initialize().
       for (uint16_t i = 1; i <= static_cast<uint16_t>(context_.ecatSlavecount_); i++) {
-        if (context_.ecatSlavelist_[i].hasdc) {
-          ecx_dcsync0(&context_.context, i, true, static_cast<uint32_t>(params_.dc_cycle_time.count()),
-                      static_cast<int32_t>(params_.dc_sync0_shift.count()));
+        auto& topology = latest_diagnostics_.slaves[static_cast<std::size_t>(i - 1)].topology;
+        topology.parent_port = context_.ecatSlavelist_[i].parentport;
+        topology.entry_port = context_.ecatSlavelist_[i].entryport;
+        topology.propagation_delay_ns = context_.ecatSlavelist_[i].pdelay;
+        topology.dc_next = static_cast<DeviceId>(context_.ecatSlavelist_[i].DCnext);
+        topology.dc_previous = static_cast<DeviceId>(context_.ecatSlavelist_[i].DCprevious);
+        topology.dc_port_receive_time_ns = { context_.ecatSlavelist_[i].DCrtA, context_.ecatSlavelist_[i].DCrtB,
+                                             context_.ecatSlavelist_[i].DCrtC, context_.ecatSlavelist_[i].DCrtD };
+      }
+
+      // Setup dc sync (NOTE we only support sync0 at the moment)
+      if (params_.dc_enabled) {
+        for (uint16_t i = 1; i <= static_cast<uint16_t>(context_.ecatSlavecount_); i++) {
+          if (context_.ecatSlavelist_[i].hasdc) {
+            if (ecx_dcsync0(&context_.context, i, true, static_cast<uint32_t>(params_.dc_cycle_time.count()),
+                            static_cast<int32_t>(params_.dc_sync0_shift.count())) <= 0 ||
+                !verify_sync0(i)) {
+              drain_configuration_errors("SYNC0 setup");
+              mailbox_lock.unlock();
+              shutdown();
+              throw BackendError("SYNC0 setup failed on device " + std::to_string(i), Backend::SOEM);
+            }
+          }
         }
       }
     }
@@ -422,6 +490,7 @@ struct EthercatBus::BackendImpl
 
     // Reset activation timestamp (needed in case of bus restart)
     activation_start_tp_ = std::nullopt;
+    last_dc_time_ = std::chrono::nanoseconds{ 0 };
 
     // Now put all devices into safeop first (this is timewise non critical). This is the only SafeOp request: the
     // devices stay in PreOp until here, so the pdo mapping and the dc configuration are complete beforehand
@@ -442,6 +511,7 @@ struct EthercatBus::BackendImpl
       if (!wait_for_device_target_state(device->get_device_id(), ec_state::EC_STATE_SAFE_OP,
                                         remaining(safeop_deadline))) {
         const auto device_id = device->get_device_id();
+        log_state_change_failure(device_id, ec_state::EC_STATE_SAFE_OP);
         shutdown();
         throw BackendError("Device " + std::to_string(device_id) +
                                " did not reach 'SAFE_OP' state - aborting activation",
@@ -458,7 +528,7 @@ struct EthercatBus::BackendImpl
     }
   }
 
-  void shutdown()
+  void shutdown(const bool keep_devices = false)
   {
     // Bus is already shutdown - not need to do anything
     if (get_bus_state() == BusState::Shutdown) {
@@ -499,9 +569,9 @@ struct EthercatBus::BackendImpl
     for (const auto& device : devices_) {
       set_device_target_state(device->get_device_id(), ec_state::EC_STATE_PRE_OP);
     }
-    // Note: using device id 0 waits for all devices on the bus
-    wait_for_device_target_state(
-        0, ec_state::EC_STATE_PRE_OP,
+    // Note: waits for all devices that answer
+    wait_for_all_devices_target_state(
+        ec_state::EC_STATE_PRE_OP,
         transition_timeout(params_, ec_state::EC_STATE_OPERATIONAL, ec_state::EC_STATE_PRE_OP));
 
     {
@@ -513,8 +583,13 @@ struct EthercatBus::BackendImpl
     for (auto& device : devices_) {
       device->on_post_shutdown();
     }
+    // The RT thread may still be iterating devices_ when the service thread shuts the bus down. It stops by
+    // itself (update_rt() throws once the state is no longer Activated/Operational); the vector is destroyed with
+    // the bus.
     // must be run after calling on post shutdown
-    devices_.clear();
+    if (!keep_devices) {
+      devices_.clear();
+    }
   }
 
   bool has_device(const DeviceId device_id) const
@@ -552,16 +627,23 @@ struct EthercatBus::BackendImpl
 
   std::vector<SDOEntry> read_od_from_device(const DeviceId device_id, bool full_read)
   {
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Od cannot be read in state PreInit or Shutdown", Backend::SOEM);
-    }
-    if (!has_device_on_bus(device_id)) {
-      throw BackendError("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    require_accessible("object dictionary reads");
+    require_device_on_bus(device_id);
     std::lock_guard<std::mutex> lock(mailbox_mutex_);
     std::vector<SDOEntry> result;
 
     ec_ODlistt od_list{};
+
+    // SOEM's error list is a ring that overwrites its oldest entries: drain it on every exit and inside the loops
+    struct DrainGuard
+    {
+      BackendImpl& self;
+
+      ~DrainGuard()
+      {
+        self.drain_mailbox_events();
+      }
+    } drain_guard{ *this };
 
     // 1. Read Object Dictionary list (top level objects)
     if (!ecx_readODlist(&context_.context, device_id, &od_list)) {
@@ -571,7 +653,11 @@ struct EthercatBus::BackendImpl
     // 2. Iterate over objects
     for (int i = 0; i < od_list.Entries; ++i) {
       SDOEntry entry{};
-      ecx_readODdescription(&context_.context, static_cast<uint16_t>(i), &od_list);
+      if (ecx_readODdescription(&context_.context, static_cast<uint16_t>(i), &od_list) <= 0) {
+        // Keep the entry with its index only: SOEM left the other fields zero/empty
+        logging::debug(logger_) << "Could not read the OD description of index 0x" << std::hex << od_list.Index[i];
+        drain_mailbox_events();
+      }
       entry.index = static_cast<SDOIndex>(od_list.Index[i]);
       entry.obj_type = static_cast<SDOObjectCode>(od_list.ObjectCode[i]);
       entry.data_type = static_cast<DataType>(od_list.DataType[i]);
@@ -604,6 +690,7 @@ struct EthercatBus::BackendImpl
         }
 
         if (item_index < 0 || !ecx_readOE(&context_.context, static_cast<uint16_t>(item_index), &od_list, &oe_list)) {
+          drain_mailbox_events();
           continue;  // some objects may not support OE info
         }
 
@@ -715,69 +802,62 @@ struct EthercatBus::BackendImpl
   FoEWriteResult foe_write(const DeviceId device_id, const std::string& file_name, std::span<const uint8_t> data)
   {
     std::lock_guard<std::mutex> lock(mailbox_mutex_);
-    // Only perform operations on an initialized bus
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Backend not initialized - cannot perform file operations", Backend::SOEM);
-    }
-    // And only on devices that are actually on the bus
-    if (!has_device_on_bus(device_id)) {
-      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    // Only on an initialized bus and on devices that are actually on the bus
+    require_accessible("file operations");
+    require_device_on_bus(device_id);
 
     // Discard anything left over from an earlier access
     drain_mailbox_events();
 
-    const int wkc = ecx_FOEwrite(&context_.context, device_id, const_cast<char*>(file_name.c_str()), 0,
-                                 static_cast<int>(data.size()), const_cast<uint8_t*>(data.data()), EC_TIMEOUTRXM);
+    const auto outcome = internal::soem::foe_write(&context_.context, device_id, file_name, data);
 
     // FoE carries no index/sub_index - the drain's optional checks skip those fields.
     const MailboxAccess access{ device_id, MailboxProtocol::FoE };
-    auto [event, failed] = finish_foe_access(access, wkc);
+    auto [event, failed] = finish_foe_access(access, outcome);
 
     if (failed) {
-      logging::error(logger_) << "Device id " << device_id << ": FoE write of \"" << file_name << "\" failed, wkc "
-                              << wkc << ": " << describe_failure(event);
+      logging::error(logger_) << "Device id " << device_id << ": FoE write of \"" << file_name
+                              << "\" failed: " << describe_failure(event);
     }
 
-    return FoEWriteResult{ .success = !failed, .working_counter = wkc, .mailbox_diagnostics = event };
+    return FoEWriteResult{ .success = !failed,
+                           .working_counter = outcome.working_counter,
+                           .bytes_transferred = outcome.bytes_transferred,
+                           .packet_number = outcome.packet_number,
+                           .mailbox_diagnostics = event };
   }
 
   FoEReadValue foe_read(const DeviceId device_id, const std::string& file_name, std::span<uint8_t> buffer)
   {
     std::lock_guard<std::mutex> lock(mailbox_mutex_);
-    // Only perform operations on an initialized bus
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Backend not initialized - cannot perform file operations", Backend::SOEM);
-    }
-    // And only on devices that are actually on the bus
-    if (!has_device_on_bus(device_id)) {
-      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    // Only on an initialized bus and on devices that are actually on the bus
+    require_accessible("file operations");
+    require_device_on_bus(device_id);
 
     // Discard anything left over from an earlier access
     drain_mailbox_events();
 
-    int actual_size = static_cast<int>(buffer.size());
-    const int wkc = ecx_FOEread(&context_.context, device_id, const_cast<char*>(file_name.c_str()), 0, &actual_size,
-                                buffer.data(), EC_TIMEOUTRXM);
+    const auto outcome = internal::soem::foe_read(&context_.context, device_id, file_name, buffer);
 
     const MailboxAccess access{ device_id, MailboxProtocol::FoE };
-    auto [event, failed] = finish_foe_access(access, wkc);
+    auto [event, failed] = finish_foe_access(access, outcome);
 
     if (failed) {
-      logging::error(logger_) << "Device id " << device_id << ": FoE read of \"" << file_name << "\" failed, wkc "
-                              << wkc << ": " << describe_failure(event);
-      return FoEReadValue(FoEReadResult{
-          .success = false, .working_counter = wkc, .actual_read_size = 0, .mailbox_diagnostics = event });
+      logging::error(logger_) << "Device id " << device_id << ": FoE read of \"" << file_name
+                              << "\" failed: " << describe_failure(event);
+      return FoEReadValue(FoEReadResult{ .success = false,
+                                         .working_counter = outcome.working_counter,
+                                         .actual_read_size = 0,
+                                         .packet_number = outcome.packet_number,
+                                         .mailbox_diagnostics = event });
     }
 
     return FoEReadValue(FoEReadResult{ .success = true,
-                                       .working_counter = wkc,
-                                       .actual_read_size = static_cast<std::size_t>(
-                                           std::min(static_cast<std::size_t>(actual_size), buffer.size())),
-
+                                       .working_counter = outcome.working_counter,
+                                       .actual_read_size = outcome.bytes_transferred,
+                                       .packet_number = outcome.packet_number,
                                        .mailbox_diagnostics = event },
-                        std::span(buffer.data(), std::min(static_cast<std::size_t>(actual_size), buffer.size())));
+                        std::span(buffer.data(), outcome.bytes_transferred));
   }
 
   bool set_device_target_state(const DeviceId device_id, ec_state target_state)
@@ -807,12 +887,43 @@ struct EthercatBus::BackendImpl
     // AL Control is written directly: the Ack Flag shares its bit with the Error Flag, so the request must not be
     // stored in the slave list, which only ever holds the AL Status read from the device
     const auto& device = context_.ecatSlavelist_[device_id];
+    if (device.state == 0) {
+      // a zero state means the last ecx_readstate() got no answer from this device
+      refresh_device_state(device_id);
+    }
     if (has_error_indication(device.state)) {
       log_acknowledged_al_status_code(device_id, device.ALstatuscode);
     }
-    return ecx_FPWRw(&context_.ecat_port, device.configadr, ECT_REG_ALCTL,
-                     htoes(al_control_request(target_state, device.state, device_emulation_[device_id])),
-                     EC_TIMEOUTRET3) > 0;
+    // The write is idempotent, so a lost frame is retried (each attempt can take up to EC_TIMEOUTRET3)
+    const auto request = htoes(al_control_request(target_state, device.state, device_emulation_[device_id]));
+    for (int attempt = 0; attempt < EC_DEFAULTRETRIES; ++attempt) {
+      if (ecx_FPWRw(&context_.ecat_port, device.configadr, ECT_REG_ALCTL, request, EC_TIMEOUTRET3) > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Reads back SYNC0 activation and cycle time of a device after ecx_dcsync0(). The reads are repeated, one lost frame
+  // must not abort start-up
+  bool verify_sync0(const uint16_t slave)
+  {
+    const auto configadr = context_.ecatSlavelist_[slave].configadr;
+    uint8_t activation = 0;
+    if (!read_register(&context_.ecat_port, configadr, ECT_REG_DCSYNCACT, sizeof(activation), &activation)) {
+      logging::error(logger_) << "Device id " << slave << ": could not read back SYNC0 activation (0x0981)";
+      return false;
+    }
+    uint32_t cycle = 0;
+    if (!read_register(&context_.ecat_port, configadr, ECT_REG_DCCYCLE0, sizeof(cycle), &cycle)) {
+      logging::error(logger_) << "Device id " << slave << ": could not read back SYNC0 cycle time (0x09A0)";
+      return false;
+    }
+    if (const auto mismatch = sync0_mismatch(activation, cycle, static_cast<uint32_t>(params_.dc_cycle_time.count()))) {
+      logging::error(logger_) << "Device id " << slave << ": " << *mismatch;
+      return false;
+    }
+    return true;
   }
 
   // Reads which devices emulate their AL Status - the ESC loads this from the SII at power-up
@@ -870,25 +981,102 @@ struct EthercatBus::BackendImpl
     }
   }
 
+  // Reads AL Status and AL Status Code of a device into the slave list; false if the device did not answer.
+  // Call with state_mutex_ held.
+  bool refresh_device_state(const DeviceId device_id)
+  {
+    auto& slave = context_.ecatSlavelist_[device_id];
+    ec_alstatust status{};
+    if (ecx_FPRD(&context_.ecat_port, slave.configadr, ECT_REG_ALSTAT, sizeof(status), &status, EC_TIMEOUTRET) <= 0) {
+      return false;
+    }
+    slave.state = etohs(status.alstatus);
+    slave.ALstatuscode = etohs(status.alstatuscode);
+    return true;
+  }
+
+  // Waits until every device in `ids` is in `target_state` without the Error Flag, or has refused the request, or
+  // stopped answering, or the deadline passed. Call with state_mutex_ held. True only if all reached it.
+  bool wait_for_states_locked(const std::vector<DeviceId>& ids, const ec_state target_state,
+                              const std::chrono::milliseconds timeout)
+  {
+    constexpr int max_failed_reads = 50;  // consecutive reads without an answer before a device is given up
+
+    struct Entry
+    {
+      DeviceId id;
+      RefusalWatch watch;
+      int failed_reads;
+      bool done;
+      bool reached;
+    };
+
+    std::vector<Entry> entries;
+    for (const auto id : ids) {
+      const auto& slave = context_.ecatSlavelist_[id];
+      entries.push_back(Entry{ id, RefusalWatch{ slave.state, slave.ALstatuscode }, 0, false, false });
+    }
+    const auto deadline = HighPrecisionClock::now() + timeout;
+    do {
+      bool all_done = true;
+      for (auto& entry : entries) {
+        if (entry.done) {
+          continue;
+        }
+        if (!refresh_device_state(entry.id)) {
+          if (++entry.failed_reads >= max_failed_reads) {
+            entry.done = true;  // a gone device must not hold the others up
+          }
+        } else {
+          entry.failed_reads = 0;
+          const auto& slave = context_.ecatSlavelist_[entry.id];
+          if ((slave.state & 0x0F) == target_state && !has_error_indication(slave.state)) {
+            entry.done = true;
+            entry.reached = true;
+            // Reaching the requested state ends an error episode - a recurring error is logged again
+            last_acknowledged_al_status_codes_[entry.id] = 0;
+          } else if (entry.watch.refused(slave.state, slave.ALstatuscode)) {
+            entry.done = true;
+          }
+        }
+        all_done = all_done && entry.done;
+      }
+      if (all_done) {
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
+    } while (HighPrecisionClock::now() < deadline);
+    return std::all_of(entries.begin(), entries.end(), [](const Entry& e) { return e.reached; });
+  }
+
   bool wait_for_device_target_state(const DeviceId device_id, ec_state target_state,
                                     const std::chrono::milliseconds timeout)
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    const auto timeout_us = static_cast<int>(std::chrono::microseconds(timeout).count());
-    if (ecx_statecheck(&context_.context, device_id, target_state, timeout_us) != target_state) {
-      return false;
+    if (device_id == 0) {
+      // all devices as one broadcast read (public set_device_state(0, ...) keeps this)
+      const auto timeout_us = static_cast<int>(std::chrono::microseconds(timeout).count());
+      return ecx_statecheck(&context_.context, 0, target_state, timeout_us) == target_state;
     }
-    // Reaching the requested state ends an error episode - a recurring error is logged again
-    if (device_id != 0) {
-      last_acknowledged_al_status_codes_[device_id] = 0;
-    }
-    return true;
+    return wait_for_states_locked({ device_id }, target_state, timeout);
   }
 
+  bool wait_for_all_devices_target_state(const ec_state target_state, const std::chrono::milliseconds timeout)
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    std::vector<DeviceId> ids;
+    for (int i = 1; i <= context_.ecatSlavecount_; ++i) {
+      ids.push_back(static_cast<DeviceId>(i));
+    }
+    return wait_for_states_locked(ids, target_state, timeout);
+  }
+
+  // Reads the AL Status of all devices into the slave list and the diagnostics
   void update_device_states()
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     ecx_readstate(&context_.context);
+    mirror_device_states();
   }
 
   ec_state get_device_state(const DeviceId device_id)
@@ -901,14 +1089,9 @@ struct EthercatBus::BackendImpl
   RegisterReadResult read_register_untyped(std::span<uint8_t> data, const DeviceId device_id,
                                            const RegisterAddress address, [[maybe_unused]] bool check_size)
   {
-    // Only perform operations on an initialized bus
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Backend not initialized - cannot perform register operations", Backend::SOEM);
-    }
-    // And only on devices that are actually on the bus
-    if (!has_device_on_bus(device_id)) {
-      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    // Only on an initialized bus and on devices that are actually on the bus
+    require_accessible("register operations");
+    require_device_on_bus(device_id);
     if (data.size() > std::numeric_limits<uint16_t>::max()) {
       throw std::logic_error("Requested data size too large");
     }
@@ -928,14 +1111,9 @@ struct EthercatBus::BackendImpl
   RegisterWriteResult write_register_untyped(std::span<const uint8_t> data, const DeviceId device_id,
                                              const RegisterAddress address)
   {
-    // Only perform operations on an initialized bus
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Backend not initialized - cannot perform register operations", Backend::SOEM);
-    }
-    // And only on devices that are actually on the bus
-    if (!has_device_on_bus(device_id)) {
-      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    // Only on an initialized bus and on devices that are actually on the bus
+    require_accessible("register operations");
+    require_device_on_bus(device_id);
     if (data.size() > std::numeric_limits<uint16_t>::max()) {
       throw std::logic_error("Requested data size too large");
     }
@@ -948,14 +1126,9 @@ struct EthercatBus::BackendImpl
   EepromReadResult read_eeprom_untyped(std::span<uint8_t> data, const DeviceId device_id,
                                        const EepromWordAddress word_address)
   {
-    // Only perform operations on an initialized bus
-    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
-      throw BackendError("Backend not initialized - cannot perform eeprom operations", Backend::SOEM);
-    }
-    // And only on devices that are actually on the bus
-    if (!has_device_on_bus(device_id)) {
-      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
-    }
+    // Only on an initialized bus and on devices that are actually on the bus
+    require_accessible("eeprom operations");
+    require_device_on_bus(device_id);
     if (data.size() % 2 != 0) {
       throw std::logic_error("The eeprom is read in 16 bit words, the data size must be even");
     }
@@ -1025,15 +1198,20 @@ struct EthercatBus::BackendImpl
                          Backend::SOEM);
     }
 
-    DiagnosticsSnapshot snapshot;
     if (force_update) {
-      update_diagnostics_fast(0, 0);
+      update_device_states();  // refreshes the device states of the diagnostics as well
       update_diagnostics_slow();
-      snapshot = latest_diagnostics_;
-    } else {
+    }
+    DiagnosticsSnapshot snapshot;
+    {
       std::lock_guard<std::mutex> lock(diagnostics_mutex_);
       snapshot = latest_diagnostics_;
     }
+    // The RT thread only counts, lock free: the counters join the snapshot here
+    snapshot.bus.frames_sent = frames_sent_.load(std::memory_order_relaxed);
+    snapshot.bus.frames_lost = frames_lost_.load(std::memory_order_relaxed);
+    snapshot.bus.wkc_mismatches = wkc_mismatches_.load(std::memory_order_relaxed);
+    snapshot.timestamp = HighPrecisionClock::now();
 
     // mailbox_status_ is never touched by the RT thread (see report_mailbox_event()'s callers),
     // so this stays entirely off the RT path - just a tiny, separately-guarded copy.
@@ -1063,9 +1241,12 @@ private:
   EthercatContext context_;
   // Memory where SOEM will store its pdos aftwards
   std::vector<uint8_t> io_map_;
+  // How long one cycle waits for its process data frames (set in initialize())
+  int pdo_receive_timeout_us_{ EC_TIMEOUTRET };
   std::atomic<BusState> state_{ BusState::PreInit };
   std::optional<HighPrecisionTimeStamp> activation_start_tp_{};
   std::optional<HighPrecisionTimeStamp> last_mailbox_poll_tp_{};
+  std::optional<HighPrecisionTimeStamp> last_esc_diagnostics_tp_{};
 
   // Device management
   std::vector<std::shared_ptr<EthercatDevice>> devices_;
@@ -1093,11 +1274,37 @@ private:
 
   // DC
   DCSyncController dc_sync_;
+  std::chrono::nanoseconds last_dc_time_{ 0 };
+
+  // Link-loss log lines of the RT thread: at most one per second each (RT thread only, no lock needed)
+  logging::LogThrottle send_failure_throttle_{ std::chrono::seconds{ 1 } };
+  logging::LogThrottle low_wkc_throttle_{ std::chrono::seconds{ 1 } };
 
   // Diagnostics
+  // Counted by the RT thread (pdo_diagnostics), lock free; diagnostics() copies them into the snapshot
+  std::atomic<uint64_t> frames_sent_{ 0 };
+  std::atomic<uint64_t> frames_lost_{ 0 };
+  std::atomic<uint64_t> wkc_mismatches_{ 0 };
+  // Guarded by diagnostics_mutex_ - its bus counters stay unused, the atomics above are authoritative
   DiagnosticsSnapshot latest_diagnostics_;
   std::mutex diagnostics_mutex_;
   std::size_t current_selected_diagnostics_slave_ = 0;  // note this is starting at 0 (not device id index based)
+
+  /// Throws unless the bus has been initialized and not been shut down
+  void require_accessible(const std::string_view operation) const
+  {
+    if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
+      throw BackendError("Backend not initialized - cannot perform " + std::string(operation), Backend::SOEM);
+    }
+  }
+
+  /// Throws DeviceNotFound unless the device has been found on the bus
+  void require_device_on_bus(const DeviceId device_id) const
+  {
+    if (!has_device_on_bus(device_id)) {
+      throw DeviceNotFound("Device with id: " + std::to_string(device_id) + " not found on the bus", Backend::SOEM);
+    }
+  }
 
   void update_bus_state(BusState state)
   {
@@ -1123,34 +1330,46 @@ private:
     // Stored outside the lock block so that the diagnostics can access it
     int wkc{ 0 };
     int expected_wkc{ 0 };
+    bool frame_received{ false };
 
     {  // Important to lock after update_write(), otherwise update_write will deadlock
       std::lock_guard<PriorityInheritingMutex> lock(pdo_update_mutex_);
       if (ecx_send_processdata(&context_.context) <= 0) {
-        logging::error(logger_) << "Failed to send process data";
+        logging::error(send_failure_throttle_, now, logger_, "Failed to send process data");
       }
-      wkc = ecx_receive_processdata(&context_.context, EC_TIMEOUTRET);
+      wkc = ecx_receive_processdata(&context_.context, pdo_receive_timeout_us_);
+      // EC_NOFRAME is -1: no frame arrived at all (WKC 0 means frames arrived but no slave answered)
+      frame_received = (wkc != EC_NOFRAME);
 
       expected_wkc = context_.context.grouplist[0].outputsWKC * 2 + context_.context.grouplist[0].inputsWKC;
       if (wkc < expected_wkc) {
-        logging::warning(logger_) << params_.interface << " Working counter too low (pdo): " << wkc
-                                  << " expected wkc: " << expected_wkc;
+        logging::warning(low_wkc_throttle_, now, logger_, "{} Working counter too low (pdo): {} expected wkc: {}",
+                         params_.interface, wkc, expected_wkc);
       }
       // Run DC clock pi controller to calculate a correction factor which then can be used by executor to shift the
       // update rate
       if (params_.dc_enabled && context_.ecatSlavelist_[0].hasdc) {
-        update_rate_correction_factor = dc_sync_.update(std::chrono::nanoseconds{ context_.ecatDcTime_ });
+        const std::chrono::nanoseconds dc_time{ context_.ecatDcTime_ };
+        // DCtime grows every cycle. It stays unchanged when the frame carrying it was lost (SOEM change), and
+        // a stale value would wind up the controller's integral. The WKC is not used: a drive that is gone
+        // lowers it permanently while the reference clock is still received.
+        if (dc_time != last_dc_time_) {
+          update_rate_correction_factor = dc_sync_.update(dc_time);
+          last_dc_time_ = dc_time;
+        }
       }
     }  // Important to unlock here, otherwise update_read() will deadlock
 
     // Update the pdo state of every device
-    for (auto& device : devices_) {
-      owner_->dispatch_device_update_read(*device, now);
+    // Devices keep their last inputs and their old tx_pdo_last_read_time_ if no frame arrived
+    if (frame_received) {
+      for (auto& device : devices_) {
+        owner_->dispatch_device_update_read(*device, now);
+      }
     }
 
-    // On older systems already this diagnostics has a measurable impact
     if (is_diagnostics_enabled(params_.diagnostics.pdo_diagnostics)) {
-      update_diagnostics_fast(wkc, expected_wkc);
+      count_pdo_frame(wkc, expected_wkc);
     }
     return update_rate_correction_factor;
   }
@@ -1159,7 +1378,11 @@ private:
   {
     // Cheap (a handful of local syscalls, no bus traffic) - refresh every tick regardless of
     // DiagnosticsOptions, same as the one-time capture in initialize() this now supersedes.
-    latest_diagnostics_.bus.link_up = nic::is_up(params_.interface);
+    const bool link_up = nic::is_up(params_.interface);
+    {
+      std::lock_guard<std::mutex> lock(diagnostics_mutex_);
+      latest_diagnostics_.bus.link_up = link_up;
+    }
 
     if (std::unique_lock<std::mutex> lock(mailbox_mutex_, std::try_to_lock); lock.owns_lock()) {
       poll_mailboxes();
@@ -1175,7 +1398,8 @@ private:
       if (params_.timeout_transition_operational > std::chrono::milliseconds{ 0 } &&
           (HighPrecisionClock::now() - activation_start_tp_.value()) > params_.timeout_transition_operational) {
         logging::fatal(logger_) << "Failed to put all devices into state 'Operational' within time. Aborting";
-        shutdown();
+        // keep devices_: the RT thread may still use it
+        shutdown(true);
         throw BackendError("Could not bring all devices into state 'Operational' within the given timeframe",
                            Backend::SOEM);
       }
@@ -1204,8 +1428,8 @@ private:
       return true;
     } else {
       // If the bus is in operational state we can perform bus diagnostics in the background
-      // but this has a timing impact
-      if (is_diagnostics_enabled(params_.diagnostics.esc_diagnostics)) {
+      // but this has a timing impact, so it only runs every esc_diagnostics_interval
+      if (is_diagnostics_enabled(params_.diagnostics.esc_diagnostics) && esc_diagnostics_due()) {
         update_device_states();
         if (is_diagnostics_enabled(params_.diagnostics.esc_port_diagnostics)) {
           update_diagnostics_slow();
@@ -1217,39 +1441,45 @@ private:
            is_diagnostics_enabled(params_.diagnostics.esc_port_diagnostics);
   }
 
-  void update_diagnostics_fast(const int wkc, const int expected_wkc)
+  // Service thread: true if esc_diagnostics_interval has passed since the last time this returned true
+  bool esc_diagnostics_due()
   {
-    // Update the internal diagnostics with:
-    latest_diagnostics_.timestamp = HighPrecisionClock::now();
-
-    // Case a slave did not answer
-    if (wkc >= 0 && wkc != expected_wkc) {
-      latest_diagnostics_.bus.wkc_mismatches += 1;
+    const auto now = HighPrecisionClock::now();
+    if (last_esc_diagnostics_tp_ && now - *last_esc_diagnostics_tp_ < params_.diagnostics.esc_diagnostics_interval) {
+      return false;
     }
-    // Case a frame got lost or timeout or whatever
+    last_esc_diagnostics_tp_ = now;
+    return true;
+  }
+
+  // RT thread: counts the frame in lock free counters, diagnostics() puts them into the snapshot
+  void count_pdo_frame(const int wkc, const int expected_wkc)
+  {
+    frames_sent_.fetch_add(1, std::memory_order_relaxed);
     if (wkc < 0) {
-      latest_diagnostics_.bus.frames_lost += 1;
+      // A frame got lost or timed out
+      frames_lost_.fetch_add(1, std::memory_order_relaxed);
+    } else if (wkc != expected_wkc) {
+      // A slave did not answer
+      wkc_mismatches_.fetch_add(1, std::memory_order_relaxed);
     }
-    // Simply count up how many frames we actually sent so far (PDO only)
-    latest_diagnostics_.bus.frames_sent += 1;
+  }
 
-    // now we use the cache data we have available
-    if (is_diagnostics_enabled(params_.diagnostics.esc_diagnostics)) {
-      // NOTE as all accesses before are simple access on x86 we only try to lock the diagnostics mutex at this point
-      // This is on some architectures a risk we accept it on purpose to improve the timing behavior of the RT loop
-      std::unique_lock<std::mutex> lock(diagnostics_mutex_, std::try_to_lock);
-      if (!lock.owns_lock()) {
-        return;
-      }
-      for (uint16_t i = 0; i < static_cast<uint16_t>(context_.ecatSlavecount_); i++) {
-        latest_diagnostics_.slaves[i].position = i + 1;
-        const uint16_t al_status = context_.ecatSlavelist_[i + 1].state;
-        latest_diagnostics_.slaves[i].al_status =
-            valid_al_status_code(al_status, context_.ecatSlavelist_[i + 1].ALstatuscode);
-        latest_diagnostics_.slaves[i].error_indication = has_error_indication(al_status);
-        latest_diagnostics_.slaves[i].state = map_from_soem_device_state(static_cast<ec_state>(al_status & 0x0F));
-        latest_diagnostics_.slaves[i].online = !context_.ecatSlavelist_[i + 1].islost;
-      }
+  // Copies the AL Status of all devices from the slave list into the diagnostics. The slave list only changes when the
+  // states are read, so this runs right after that. Call with state_mutex_ held.
+  void mirror_device_states()
+  {
+    std::lock_guard<std::mutex> lock(diagnostics_mutex_);
+    for (uint16_t i = 0; i < static_cast<uint16_t>(context_.ecatSlavecount_); i++) {
+      latest_diagnostics_.slaves[i].position = i + 1;
+      const uint16_t al_status = context_.ecatSlavelist_[i + 1].state;
+      latest_diagnostics_.slaves[i].al_status =
+          valid_al_status_code(al_status, context_.ecatSlavelist_[i + 1].ALstatuscode);
+      latest_diagnostics_.slaves[i].error_indication = has_error_indication(al_status);
+      latest_diagnostics_.slaves[i].state = map_from_soem_device_state(static_cast<ec_state>(al_status & 0x0F));
+      // SOEM never sets islost; a zero state means no answer at the last ecx_readstate(). A single lost readstate
+      // frame flips this until the next read
+      latest_diagnostics_.slaves[i].online = (al_status & 0x0F) != 0;
     }
   }
 
@@ -1264,14 +1494,26 @@ private:
     // Slow (bus round-trip via ecx_FPRD): computed into locals, no lock held.
     const auto ports = read_slave_port_diagnostics(config_adr);
 
+    // DC slaves only: raw System Time Difference (see ESCStatus::dc_system_time_difference)
+    constexpr uint16_t DC_SYSTEM_TIME_DIFFERENCE = 0x092C;  // 4 bytes
+    uint32_t diff_raw = 0;
+    bool diff_ok = false;
+    if (context_.ecatSlavelist_[current_selected_diagnostics_slave_ + 1].hasdc) {
+      diff_ok = ecx_FPRD(&context_.ecat_port, config_adr, DC_SYSTEM_TIME_DIFFERENCE, sizeof(diff_raw), &diff_raw,
+                         EC_TIMEOUTRET) > 0;
+    }
+
     // Fast (struct copy only): diagnostics_mutex_ is held just long enough to publish the
     // result, consistent with its role for the rest of latest_diagnostics_.slaves (see
-    // update_diagnostics_fast()) - never held across the register reads above.
+    // mirror_device_states()) - never held across the register reads above.
     {
       std::lock_guard<std::mutex> lock(diagnostics_mutex_);
       latest_diagnostics_.slaves[current_selected_diagnostics_slave_].ports = ports;
       latest_diagnostics_.slaves[current_selected_diagnostics_slave_].ports_update_timestamp =
           HighPrecisionClock::now();
+      if (diff_ok) {
+        latest_diagnostics_.slaves[current_selected_diagnostics_slave_].dc_system_time_difference = etohl(diff_raw);
+      }
     }
     current_selected_diagnostics_slave_ += 1;
   }
@@ -1360,6 +1602,9 @@ private:
     slave.mbx_l = word(1);
     slave.mbx_ro = word(2);
     slave.mbx_rl = word(3);
+    // The counter of the last mailbox read belongs to the mailbox that was just replaced. mbx_cnt (the counter of the
+    // mailbox sent) is kept: whether the drive accepts it continued is not confirmed on hardware
+    slave.mbx_rcnt = 0;
     return true;
   }
 
@@ -1385,6 +1630,7 @@ private:
     slave.mbx_l = etohs(slave.SM[0].SMlength);
     slave.mbx_ro = etohs(slave.SM[1].StartAddr);
     slave.mbx_rl = etohs(slave.SM[1].SMlength);
+    slave.mbx_rcnt = 0;  // see configure_bootstrap_mailbox()
   }
 
   /// Reads the mailbox SyncManagers back and logs where they differ from what was written. Call with state_mutex_ and
@@ -1393,26 +1639,56 @@ private:
   {
     const auto& slave = context_.ecatSlavelist_[device_id];
     std::array<ec_smt, 2> actual{};
-    if (ecx_FPRD(&context_.ecat_port, slave.configadr, ECT_REG_SM0, sizeof(actual), actual.data(), EC_TIMEOUTRET) <=
-        0) {
+    if (!read_register(&context_.ecat_port, slave.configadr, ECT_REG_SM0, sizeof(actual), actual.data())) {
       logging::error(logger_) << "Device id " << device_id << ": failed to read back the mailbox SyncManagers";
       return false;
     }
-    // The activate register is the third byte of the flags, its bit 0 enables the SyncManager
-    const auto active = [](const ec_smt& sm) { return ((etohl(sm.SMflags) >> 16) & 0x01) != 0; };
+    const std::array<const ec_smt*, 2> expected{ &rx, &tx };
     bool matches = true;
     for (std::size_t i = 0; i < actual.size(); i++) {
-      const ec_smt& expected = i == 0 ? rx : tx;
-      if (actual[i].StartAddr == expected.StartAddr && actual[i].SMlength == expected.SMlength &&
-          active(actual[i]) == active(expected)) {
+      if (const auto mismatch = sync_manager_mismatch(i, actual[i], *expected[i])) {
+        logging::error(logger_) << "Device id " << device_id << ": " << *mismatch;
+        matches = false;
+      }
+    }
+    return matches;
+  }
+
+  /// Reads the process data SyncManagers and the FMMUs back and logs where they differ from what SOEM computed.
+  /// Call with mailbox_mutex_ held.
+  bool verify_process_data_mapping(const DeviceId device_id)
+  {
+    const auto& slave = context_.ecatSlavelist_[device_id];
+    bool matches = true;
+    for (std::size_t sm_index = 2; sm_index < EC_MAXSM; sm_index++) {
+      const ec_smt& expected = slave.SM[sm_index];
+      if ((slave.SMtype[sm_index] != 3 && slave.SMtype[sm_index] != 4) || expected.SMlength == 0) {
         continue;
       }
-      logging::error(logger_) << "Device id " << device_id << ": SM" << i << " is 0x" << std::hex
-                              << etohs(actual[i].StartAddr) << "/" << std::dec << etohs(actual[i].SMlength)
-                              << (active(actual[i]) ? " (active)" : " (inactive)") << " after configuring 0x"
-                              << std::hex << etohs(expected.StartAddr) << "/" << std::dec << etohs(expected.SMlength)
-                              << (active(expected) ? " (active)" : " (inactive)");
-      matches = false;
+      ec_smt actual{};
+      if (!read_register(&context_.ecat_port, slave.configadr,
+                         static_cast<uint16_t>(ECT_REG_SM0 + sm_index * sizeof(ec_smt)), sizeof(actual), &actual)) {
+        logging::error(logger_) << "Device id " << device_id << ": failed to read back SM" << sm_index;
+        matches = false;
+        continue;
+      }
+      if (const auto mismatch = sync_manager_mismatch(sm_index, actual, expected)) {
+        logging::error(logger_) << "Device id " << device_id << ": " << *mismatch;
+        matches = false;
+      }
+    }
+    for (std::size_t n = 0; n < slave.FMMUunused && n < EC_MAXFMMU; n++) {
+      ec_fmmut actual{};
+      if (!read_register(&context_.ecat_port, slave.configadr,
+                         static_cast<uint16_t>(ECT_REG_FMMU0 + n * sizeof(ec_fmmut)), sizeof(actual), &actual)) {
+        logging::error(logger_) << "Device id " << device_id << ": failed to read back FMMU" << n;
+        matches = false;
+        continue;
+      }
+      if (const auto mismatch = fmmu_mismatch(n, actual, slave.FMMU[n])) {
+        logging::error(logger_) << "Device id " << device_id << ": " << *mismatch;
+        matches = false;
+      }
     }
     return matches;
   }
@@ -1439,7 +1715,7 @@ private:
     // A broadcast read ORs the SyncManager 1 status of all devices, so one frame tells whether any input mailbox is
     // full (bit 3) - the idle case costs a single frame regardless of the number of devices
     uint16 status = 0;
-    const int wkc = ecx_BRD(context_.context.port, 0, ECT_REG_SM1STAT, sizeof(status), &status, EC_TIMEOUTRET);
+    const int wkc = ecx_BRD(&context_.ecat_port, 0, ECT_REG_SM1STAT, sizeof(status), &status, EC_TIMEOUTRET);
     if (wkc <= 0 || (etohs(status) & 0x08) == 0) {
       return;
     }
@@ -1448,8 +1724,8 @@ private:
       if (context_.ecatSlavelist_[i].mbx_rl == 0) {
         continue;
       }
-      // Timeout 0 makes ecx_mbxreceive read the status and the mailbox once: with a timeout it keeps reading the
-      // emptied mailbox after an emergency, and the repeat requests that triggers deliver the emergency again
+      // Timeout 0 makes ecx_mbxreceive do one pass (status and mailbox once): with a timeout it would also wait for
+      // further mailboxes after one that was handled here (an emergency)
       ec_mbxbuft mbx;
       ec_clearmbx(&mbx);
       ecx_mbxreceive(&context_.context, i, &mbx, 0);
@@ -1462,6 +1738,22 @@ private:
   {
     ec_errort raw{};
     while (ecx_poperror(&context_.context, &raw)) {
+      report_unsolicited_event(make_mailbox_event(raw));
+    }
+  }
+
+  /// Empties SOEM's error list after a configuration step. The packet errors SOEM pushes when a register access of the
+  /// configuration fails are logged with their device and address, not counted as mailbox events; everything else
+  /// (CoE aborts, emergencies during the mapping) is handled like in drain_mailbox_events(). Call with mailbox_mutex_
+  /// held.
+  void drain_configuration_errors(const std::string_view stage)
+  {
+    ec_errort raw{};
+    while (ecx_poperror(&context_.context, &raw)) {
+      if (raw.Etype == EC_ERR_TYPE_PACKET_ERROR) {
+        logging::error(logger_) << describe_configuration_error(raw, stage);
+        continue;
+      }
       report_unsolicited_event(make_mailbox_event(raw));
     }
   }
@@ -1527,21 +1819,21 @@ private:
     return { std::move(event), failed };
   }
 
-  std::pair<std::optional<MailboxEvent>, bool> finish_foe_access(const MailboxAccess& acc, const int wkc)
+  std::pair<std::optional<MailboxEvent>, bool> finish_foe_access(const MailboxAccess& acc, const FoeOutcome& outcome)
   {
     // FoE itself never pushes, but the ecx_mbxreceive underneath it does - mailbox-layer
     // errors and emergencies still arrive this way, so the drain is not optional.
     auto event = drain_mailbox_events(acc);
 
-    if (wkc > 0) {
+    if (outcome.ok()) {
       return { std::move(event), event && event->severity == MailboxEventSeverity::Error };
     }
     if (event) {
-      // The result carries the FoE code instead, so the event is handed out through pop_mailbox_events()
+      // The result carries the FoE failure instead, so the event is handed out through pop_mailbox_events()
       report_unsolicited_event(std::move(*event));
     }
-    // A decoded FoE code is more specific than anything the drain could have found.
-    event = make_foe_event(acc.device_id, wkc);
+    // The drive's own FoE error code is more specific than anything the drain could have found.
+    event = make_foe_failure_event(acc.device_id, outcome);
     report_mailbox_event(*event);
     return { std::move(event), true };
   }
