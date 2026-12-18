@@ -74,10 +74,11 @@ add_library(bus_record_parts STATIC
   src/tools/bus_record/bus_record.cpp
   src/tools/bus_record/comparison.cpp
   src/tools/bus_record/bus_scan.cpp
+  src/tools/bus_record/command_line.cpp
 )
 target_compile_features(bus_record_parts PUBLIC cxx_std_20)
 target_include_directories(bus_record_parts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(bus_record_parts PUBLIC yaml-cpp::yaml-cpp)
+target_link_libraries(bus_record_parts PUBLIC yaml-cpp::yaml-cpp cxxopts::cxxopts)
 target_compile_options(bus_record_parts PRIVATE
   -Wall
   -Wextra
@@ -150,6 +151,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_bus_record_scan
     test/test_bus_record_scan.cpp
   )
+  ament_add_gtest(test_bus_record_command_line
+    test/test_bus_record_command_line.cpp
+  )
 
   target_link_libraries(test_precision_update_rate
     duatic_ecat_interface
@@ -176,6 +180,9 @@ if(BUILD_TESTING)
     bus_record_parts
   )
   target_link_libraries(test_bus_record_scan
+    bus_record_parts
+  )
+  target_link_libraries(test_bus_record_command_line
     bus_record_parts
   )
 endif()
