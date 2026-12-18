@@ -60,7 +60,6 @@
 #include "duatic_ecat_interface/ethercat_device.hpp"
 #include "duatic_ecat_interface/distributed_clock_sync.hpp"
 #include "duatic_ecat_interface/priority_inheriting_mutex.hpp"
-#include "duatic_ecat_interface/realtime_utils.hpp"
 
 #include "duatic_ecat_interface/internal/backend_impl.hpp"
 #include "duatic_ecat_interface/internal/etherlab/etherlab_backend.hpp"
@@ -823,17 +822,20 @@ public:
                          Backend::Etherlab);
     }
 
-    DiagnosticsSnapshot snapshot;
     if (force_update) {
       update_device_status();
       update_port_diagnostics();
-      snapshot = latest_diagnostics_;
-    } else {
-      // The RT thread only try_locks the diagnostics, a sleeping waiter would force its unlock into a syscall
-      lock_by_polling(diagnostics_mutex_);
-      std::lock_guard<std::mutex> lock(diagnostics_mutex_, std::adopt_lock);
+    }
+    DiagnosticsSnapshot snapshot;
+    {
+      std::lock_guard<std::mutex> lock(diagnostics_mutex_);
       snapshot = latest_diagnostics_;
     }
+    // The RT thread only counts, lock free: the counters join the snapshot here
+    snapshot.bus.frames_sent = frames_sent_.load(std::memory_order_relaxed);
+    snapshot.bus.frames_lost = frames_lost_.load(std::memory_order_relaxed);
+    snapshot.bus.wkc_mismatches = wkc_mismatches_.load(std::memory_order_relaxed);
+    snapshot.timestamp = HighPrecisionClock::now();
 
     {
       std::lock_guard<std::mutex> lock(mailbox_status_mutex_);
@@ -931,9 +933,8 @@ public:
       last_exchange_ns_.store(to_nanoseconds(now));
     }
 
-    // On older systems already this diagnostics has a measurable impact
     if (is_diagnostics_enabled(params_.diagnostics.pdo_diagnostics)) {
-      update_diagnostics_fast(cycle.valid, frame_lost);
+      count_pdo_frame(cycle.valid, frame_lost);
     }
     return cycle;
   }
@@ -1014,6 +1015,11 @@ private:
   uint64_t last_application_time_{ 0 };
 
   // Diagnostics
+  // Counted by the RT thread (pdo_diagnostics), lock free; diagnostics() copies them into the snapshot
+  std::atomic<uint64_t> frames_sent_{ 0 };
+  std::atomic<uint64_t> frames_lost_{ 0 };
+  std::atomic<uint64_t> wkc_mismatches_{ 0 };
+  // Guarded by diagnostics_mutex_ - its bus counters stay unused, the atomics above are authoritative
   DiagnosticsSnapshot latest_diagnostics_;
   std::mutex diagnostics_mutex_;
   std::size_t current_selected_diagnostics_slave_ = 0;  // note this is starting at 0 (not device id index based)
@@ -1630,6 +1636,7 @@ private:
   {
     ec_master_state_t master_state{};
     if (master_ != nullptr && ecrt_master_state(master_, &master_state) == 0) {
+      std::lock_guard<std::mutex> lock(diagnostics_mutex_);
       latest_diagnostics_.bus.link_up = master_state.link_up != 0;
     }
 
@@ -1702,18 +1709,17 @@ private:
            is_diagnostics_enabled(params_.diagnostics.esc_port_diagnostics);
   }
 
-  void update_diagnostics_fast(const bool valid, const bool frame_lost)
+  // RT thread: counts the cycle in lock free counters, diagnostics() puts them into the snapshot
+  void count_pdo_frame(const bool valid, const bool frame_lost)
   {
-    latest_diagnostics_.timestamp = HighPrecisionClock::now();
-    // Case a frame got lost: no device answered
+    frames_sent_.fetch_add(1, std::memory_order_relaxed);
     if (frame_lost) {
-      latest_diagnostics_.bus.frames_lost += 1;
+      // No device answered
+      frames_lost_.fetch_add(1, std::memory_order_relaxed);
     } else if (!valid) {
-      // Case a device did not answer
-      latest_diagnostics_.bus.wkc_mismatches += 1;
+      // A device did not answer
+      wkc_mismatches_.fetch_add(1, std::memory_order_relaxed);
     }
-    // Simply count up how many cycles we actually sent so far (PDO only)
-    latest_diagnostics_.bus.frames_sent += 1;
   }
 
   // The AL Status of every device as the master reads it, outside the RT thread unlike SOEM
@@ -1742,8 +1748,7 @@ private:
       }
     }
 
-    lock_by_polling(diagnostics_mutex_);
-    std::lock_guard<std::mutex> lock(diagnostics_mutex_, std::adopt_lock);
+    std::lock_guard<std::mutex> lock(diagnostics_mutex_);
     for (std::size_t i = 0; i < status.size(); i++) {
       auto& slave = latest_diagnostics_.slaves[i];
       slave.position = status[i].position;
@@ -1784,8 +1789,7 @@ private:
     }
 
     {
-      lock_by_polling(diagnostics_mutex_);
-      std::lock_guard<std::mutex> lock(diagnostics_mutex_, std::adopt_lock);
+      std::lock_guard<std::mutex> lock(diagnostics_mutex_);
       latest_diagnostics_.slaves[current_selected_diagnostics_slave_].ports = ports;
       latest_diagnostics_.slaves[current_selected_diagnostics_slave_].ports_update_timestamp =
           HighPrecisionClock::now();
