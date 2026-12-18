@@ -48,14 +48,6 @@ RecordError record_error(const std::filesystem::path& file, const std::string& r
   return RecordError(file.string() + ": " + reason);
 }
 
-// An id as the file writes it: 0x and eight lowercase hex digits.
-std::string hex_id(std::uint32_t id)
-{
-  std::ostringstream text;
-  text << "0x" << std::hex << std::setw(8) << std::setfill('0') << id;
-  return text.str();
-}
-
 YAML::Node required(const YAML::Node& map, const std::string& key, const std::filesystem::path& file)
 {
   const auto value = map[key];
@@ -155,6 +147,13 @@ std::filesystem::path with_suffix(std::filesystem::path file, const std::string&
   return file;
 }
 }  // namespace
+
+auto hex_id(std::uint32_t id) -> std::string
+{
+  std::ostringstream text;
+  text << "0x" << std::hex << std::setw(8) << std::setfill('0') << id;
+  return text.str();
+}
 
 auto default_record_file(const std::string& bus) -> std::filesystem::path
 {

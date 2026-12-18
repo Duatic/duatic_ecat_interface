@@ -83,6 +83,13 @@ class RecordError : public std::runtime_error
 };
 
 /**
+ * @brief Formats an id as 0x and eight lower-case hex digits.
+ * @param id The id.
+ * @return The text of the id.
+ */
+auto hex_id(std::uint32_t id) -> std::string;
+
+/**
  * @brief Where the record of a bus is kept by default.
  * @param bus Name of the network interface.
  * @return /srv/duatic/ecat/<bus>.yaml

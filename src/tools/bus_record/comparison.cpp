@@ -32,21 +32,10 @@
 
 #include "duatic_ecat_interface/internal/tools/bus_record/comparison.hpp"
 
-#include <iomanip>
-#include <sstream>
-
 namespace duatic::ecat_interface::internal::bus_record
 {
 namespace
 {
-// An id as the file writes it: 0x and eight lowercase hex digits.
-std::string hex_id(std::uint32_t id)
-{
-  std::ostringstream text;
-  text << "0x" << std::hex << std::setw(8) << std::setfill('0') << id;
-  return text.str();
-}
-
 std::string vendor_and_product(const Device& device)
 {
   return "vendor " + hex_id(device.vendor_id) + " product " + hex_id(device.product_code);
