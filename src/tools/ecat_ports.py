@@ -109,8 +109,8 @@ def survey(sock: socket.socket, iface: str) -> None:
     answer = "1 device answers" if count == 1 else f"{count} devices answer"
     print(f"{iface}: {answer}, circulating bit {'SET' if circ else 'clear'}")
     print("pos  type  port: link/loop(state)/comm, loop config")
-    for pos in range(count):
-        adp = (-pos) & 0xFFFF
+    for pos in range(1, count + 1):
+        adp = (-(pos - 1)) & 0xFFFF
         typ, wkc, _ = txrx(APRD, adp, 0x0000, 1)
         st, wkc_st, _ = txrx(APRD, adp, 0x0110, 2)
         ctl, wkc_ctl, _ = txrx(APRD, adp, 0x0100, 4)

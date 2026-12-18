@@ -97,11 +97,13 @@ Both tools open a raw socket, so they need root or `CAP_NET_RAW`. Neither runs o
 ros2 run duatic_ecat_interface ecat_ports ecat0
 ```
 
+Positions are counted as in the record.
+
 ```text
 ecat0: 2 devices answer, circulating bit clear
 pos  type  port: link/loop(state)/comm, loop config
-  0  0x11  p0:L/open/C,auto  p1:L/open/C,auto  p2:-/closed/-,auto  p3:-/closed/-,auto
-  1  0x11  p0:L/open/C,auto  p1:-/closed/-,auto  p2:-/closed/-,auto  p3:-/closed/-,auto
+  1  0x11  p0:L/open/C,auto  p1:L/open/C,auto  p2:-/closed/-,auto  p3:-/closed/-,auto
+  2  0x11  p0:L/open/C,auto  p1:-/closed/-,auto  p2:-/closed/-,auto  p3:-/closed/-,auto
 ```
 
 # Contributing
