@@ -34,6 +34,76 @@ All dependencies with their corresponding version are listed in the [repos.list]
 | [cxxopts](https://github.com/jarro2783/cxxopts) | Modern C++ CLI interface library | MIT |
 
 
+# Tools
+
+`bus_record` keeps a bus record: a YAML file per interface, by default `/srv/duatic/ecat/<interface>.yaml`, that lists the device at each position of the bus with its vendor id, product code and revision. A device that gives a serial also has its type, model and serial. The serial is a drive's identity: a drive is compared by its serial alone, any other device by vendor id and product code.
+
+```bash
+ros2 run duatic_ecat_interface bus_record write --bus ecat0
+```
+
+`write` scans the bus and writes the record. It refuses to replace a record without `--force`.
+
+```bash
+ros2 run duatic_ecat_interface bus_record validate --bus ecat0
+```
+
+`validate` compares the bus with the record and prints one line per difference. Values that changed without changing who is there, such as a name or a revision after a flash, are warnings and do not fail it.
+
+```bash
+ros2 run duatic_ecat_interface bus_record update --bus ecat0
+```
+
+`update` brings the record in line with the bus and says what changed. It refuses when a recorded serial is found at another position or when a device no longer answers.
+
+Use `update` when a drive was flashed or replaced in place. Use `write --force` when the order of the devices was changed on purpose. Both keep the record they replace as `<file>.previous`.
+
+`validate` also takes `--label <bus>:<position>=<text>` to name a position in its output, and `--pass-when-in-use`.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The bus equals the record, the record was written, or it needs no change. |
+| 1 | The bus differs from the record, or no device answers. |
+| 2 | The bus cannot be checked: no record, a record that cannot be read, no such interface, no rights, the bus in use, or wrong usage. |
+
+A record looks like this:
+
+```yaml
+format: 1
+bus: ecat0
+written: 2026-01-15T09:30:00Z
+devices:
+  - position: 1
+    name: Example drive
+    vendor_id: 0x0000abcd
+    product_code: 0x00001234
+    revision: 0x00000002
+    drive:
+      type: example_type
+      model: EX-1
+      serial: DD-0042
+  - position: 2
+    name: Example coupler
+    vendor_id: 0x0000abcd
+    product_code: 0x00005678
+    revision: 0x00000001
+```
+
+Both tools open a raw socket, so they need root or `CAP_NET_RAW`. Neither runs on a bus that a master is using, because a scan is a second master. Run by hand, that is exit code 2. With `--pass-when-in-use`, `validate` says that it did not check and exits with 0.
+
+`ecat_ports` asks every device on a bus for the state of its ports. Run it when a scan finds no device or when a cable is in doubt.
+
+```bash
+ros2 run duatic_ecat_interface ecat_ports ecat0
+```
+
+```text
+ecat0: 2 devices answer, circulating bit clear
+pos  type  port: link/loop(state)/comm, loop config
+  0  0x11  p0:L/open/C,auto  p1:L/open/C,auto  p2:-/closed/-,auto  p3:-/closed/-,auto
+  1  0x11  p0:L/open/C,auto  p1:-/closed/-,auto  p2:-/closed/-,auto  p3:-/closed/-,auto
+```
+
 # Contributing
 
 Please see the [Contributing guide](./CONTRIBUTING.md)

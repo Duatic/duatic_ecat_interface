@@ -126,8 +126,15 @@ install(
   DESTINATION lib/${PROJECT_NAME}
 )
 
+install(
+  PROGRAMS src/tools/ecat_ports.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME ecat_ports
+)
+
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  find_package(ament_cmake_pytest REQUIRED)
   ament_add_gtest(test_precision_update_rate
     test/test_precision_update_rate.cpp
   )
@@ -157,6 +164,9 @@ if(BUILD_TESTING)
   )
   ament_add_gtest(test_bus_record_command_line
     test/test_bus_record_command_line.cpp
+  )
+  ament_add_pytest_test(test_ecat_ports
+    test/test_ecat_ports.py
   )
 
   target_link_libraries(test_precision_update_rate
