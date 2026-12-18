@@ -100,7 +100,8 @@ auto default_record_file(const std::string& bus) -> std::filesystem::path;
  * @brief Reads a record file.
  * @param file Path of the file.
  * @return The record in the file.
- * @throws RecordError if the file is missing, is not a record, or has a newer format than this tool reads.
+ * @throws RecordError if the file is missing, is not a record, has a newer format than this tool reads, or its
+ *         devices are not at positions 1 to N in that order.
  */
 auto read_record(const std::filesystem::path& file) -> BusRecord;
 

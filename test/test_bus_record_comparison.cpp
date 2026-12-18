@@ -161,6 +161,14 @@ TEST(Comparison, HoldsALabelToARecordedDrive)
                                                                                      "a drive" }));
 }
 
+TEST(Comparison, GivesNoWarningBesideALabelDifference)
+{
+  Device renamed{ 4, "Other", 0xabcd, 0x5678, 1, std::nullopt };
+  const auto c = compare(record(), found_with(renamed), { { 4, "x" } });
+  EXPECT_EQ(c.differences, (Lines{ "position 4 (x): not recorded as a drive" }));
+  EXPECT_TRUE(c.warnings.empty());
+}
+
 TEST(UpdateOf, TakesWhatAFlashChanged)
 {
   auto flashed = drive_at(2, "B");
@@ -215,5 +223,16 @@ TEST(UpdateOf, ChangesNothingWhenNothingChanged)
 {
   const auto u = update_of(record(), record().devices);
   EXPECT_TRUE(u.refusals.empty());
+  EXPECT_TRUE(u.changes.empty());
+}
+
+TEST(UpdateOf, RefusesADriveMovedIntoAPositionWithoutASerial)
+{
+  const BusRecord recorded{
+    1, "ecat0", "2026-12-18T10:02:11Z", { drive_at(1, "A"), Device{ 2, "DuaDrive", 0xabcd, 0x1234, 1, std::nullopt } }
+  };
+  const std::vector<Device> now{ drive_at(1, "Z"), drive_at(2, "A") };
+  const auto u = update_of(recorded, now);
+  EXPECT_EQ(u.refusals, (Lines{ "position 2: serial A is recorded at position 1, the drives have moved" }));
   EXPECT_TRUE(u.changes.empty());
 }

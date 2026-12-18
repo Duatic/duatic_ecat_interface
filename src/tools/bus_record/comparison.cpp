@@ -116,6 +116,19 @@ auto compare(const BusRecord& record, const std::vector<Device>& found, const La
     comparison.differences.push_back(count_line(found.size(), record.devices.size()));
   }
 
+  std::map<std::uint16_t, std::string> label_lines;
+  for (const auto& [position, text] : labels) {
+    const std::string where = "position " + std::to_string(position) + " (" + text + ")";
+    if (at_position(found, position) == nullptr) {
+      label_lines[position] = where + ": no such device";
+      continue;
+    }
+    const Device* recorded = at_position(record.devices, position);
+    if (recorded == nullptr || !recorded->drive) {
+      label_lines[position] = where + ": not recorded as a drive";
+    }
+  }
+
   for (const auto& recorded : record.devices) {
     const Device* now = at_position(found, recorded.position);
     if (now == nullptr) {
@@ -146,21 +159,16 @@ auto compare(const BusRecord& record, const std::vector<Device>& found, const La
       comparison.differences.push_back(product_line);
       continue;
     }
+    if (label_lines.count(recorded.position) != 0) {
+      continue;
+    }
     for (const auto& change : field_changes(recorded, *now)) {
       comparison.warnings.push_back(where + ": " + change.name + " " + change.found + ", recorded " + change.recorded);
     }
   }
 
-  for (const auto& [position, text] : labels) {
-    const std::string where = "position " + std::to_string(position) + " (" + text + ")";
-    if (at_position(found, position) == nullptr) {
-      comparison.differences.push_back(where + ": no such device");
-      continue;
-    }
-    const Device* recorded = at_position(record.devices, position);
-    if (recorded == nullptr || !recorded->drive) {
-      comparison.differences.push_back(where + ": not recorded as a drive");
-    }
+  for (const auto& entry : label_lines) {
+    comparison.differences.push_back(entry.second);
   }
   return comparison;
 }
@@ -175,14 +183,15 @@ auto update_of(const BusRecord& record, const std::vector<Device>& found) -> Upd
 
   for (const auto& recorded : record.devices) {
     const Device* now = at_position(found, recorded.position);
-    if (now == nullptr || !recorded.drive) {
+    if (now == nullptr) {
       continue;
     }
     const std::string where = "position " + std::to_string(recorded.position);
-    if (!now->drive) {
+    if (recorded.drive && !now->drive) {
       update.refusals.push_back(where + ": serial not readable, recorded " + recorded.drive->serial);
-    } else if (now->drive->serial != recorded.drive->serial) {
-      if (const Device* elsewhere = with_serial(record.devices, now->drive->serial)) {
+    } else if (now->drive) {
+      const Device* elsewhere = with_serial(record.devices, now->drive->serial);
+      if (elsewhere != nullptr && elsewhere->position != recorded.position) {
         update.refusals.push_back(where + ": serial " + now->drive->serial + " is recorded at position " +
                                   std::to_string(elsewhere->position) + ", the drives have moved");
       }

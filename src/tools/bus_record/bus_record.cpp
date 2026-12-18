@@ -108,6 +108,11 @@ BusRecord parse_record(const YAML::Node& root, const std::filesystem::path& file
   }
   for (const auto& device : devices) {
     record.devices.push_back(read_device(device, file));
+    const auto expected = record.devices.size();
+    if (record.devices.back().position != expected) {
+      throw record_error(file, "position " + std::to_string(record.devices.back().position) + " where " +
+                                   std::to_string(expected) + " was expected");
+    }
   }
   record.written = required_as<std::string>(root, "written", file);
   return record;

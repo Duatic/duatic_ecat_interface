@@ -47,7 +47,7 @@ const BusRecord example_record{ 1,
                                 "ecat0",
                                 "2026-12-18T10:02:11Z",
                                 { Device{ 1, "DuaDrive", 0xabcd, 0x1234, 1, DriveIdentity{ "T", "M", "S-1" } },
-                                  Device{ 5, "Junction", 0xabcd, 0x5678, 1, std::nullopt } } };
+                                  Device{ 2, "Junction", 0xabcd, 0x5678, 1, std::nullopt } } };
 
 std::string text_of(const std::filesystem::path& file)
 {
@@ -94,7 +94,7 @@ TEST(BusRecordFile, ComesBackAsWritten)
   EXPECT_EQ(read.devices[0].drive->type, "T");
   EXPECT_EQ(read.devices[0].drive->model, "M");
   EXPECT_EQ(read.devices[0].drive->serial, "S-1");
-  EXPECT_EQ(read.devices[1].position, 5u);
+  EXPECT_EQ(read.devices[1].position, 2u);
   EXPECT_EQ(read.devices[1].product_code, 0x5678u);
   EXPECT_FALSE(read.devices[1].drive.has_value());
 }
@@ -120,6 +120,23 @@ TEST(BusRecordFile, RefusesANewerFormat)
     const std::string message = error.what();
     EXPECT_EQ(message.find(file.string() + ":"), 0u) << message;
     EXPECT_TRUE(ends_with(message, "format 2 is newer than this tool reads (1)")) << message;
+  }
+}
+
+TEST(BusRecordFile, RefusesPositionsThatAreNotOneToNInOrder)
+{
+  const auto file = fresh_directory("bus_record_positions") / "positions.yaml";
+  BusRecord record = example_record;
+  record.devices = { Device{ 1, "A", 1, 1, 1, std::nullopt }, Device{ 2, "B", 1, 1, 1, std::nullopt },
+                     Device{ 3, "C", 1, 1, 1, std::nullopt }, Device{ 5, "D", 1, 1, 1, std::nullopt } };
+  write_record(file, record);
+  try {
+    read_record(file);
+    FAIL() << "read_record accepted positions that are not 1 to N in order";
+  } catch (const RecordError& error) {
+    const std::string message = error.what();
+    EXPECT_EQ(message.find(file.string() + ":"), 0u) << message;
+    EXPECT_TRUE(ends_with(message, "position 5 where 4 was expected")) << message;
   }
 }
 

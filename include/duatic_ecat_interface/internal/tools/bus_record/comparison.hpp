@@ -66,6 +66,7 @@ struct Update
 
 /**
  * @brief Compares a record with the devices found on a bus.
+ * @pre The devices of the record and the found devices are at positions 1 to N in order.
  * @param record The recorded bus.
  * @param found The devices found now.
  * @param labels Text per position, used in the lines.
@@ -75,6 +76,7 @@ auto compare(const BusRecord& record, const std::vector<Device>& found, const La
 
 /**
  * @brief Works out what an update of a record to the devices found would change.
+ * @pre The devices of the record and the found devices are at positions 1 to N in order.
  * @param record The recorded bus.
  * @param found The devices found now.
  * @return The refusals, the changes and the new record.
