@@ -32,8 +32,13 @@
 
 #include "duatic_ecat_interface/internal/tools/bus_record/bus_record.hpp"
 
+#include <fcntl.h>
+#include <unistd.h>
 #include <yaml-cpp/yaml.h>
 
+#include <cerrno>
+#include <cstring>
+#include <exception>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -86,6 +91,9 @@ Device read_device(const YAML::Node& node, const std::filesystem::path& file)
   device.revision = required_as<std::uint32_t>(node, "revision", file);
   if (node["drive"]) {
     device.drive = read_drive(node["drive"], file);
+    if (device.drive->serial.empty()) {
+      throw record_error(file, "position " + std::to_string(device.position) + " has a drive without a serial");
+    }
   }
   return device;
 }
@@ -97,6 +105,9 @@ BusRecord parse_record(const YAML::Node& root, const std::filesystem::path& file
   }
   BusRecord record;
   record.format = required_as<int>(root, "format", file);
+  if (record.format < 1) {
+    throw record_error(file, "format " + std::to_string(record.format) + " is not a format of this tool");
+  }
   if (record.format > record_format) {
     throw record_error(file, "format " + std::to_string(record.format) + " is newer than this tool reads (" +
                                  std::to_string(record_format) + ")");
@@ -154,6 +165,21 @@ std::filesystem::path with_suffix(std::filesystem::path file, const std::string&
   file += suffix;
   return file;
 }
+
+// The system's text of why a file opened with the flags cannot be flushed to the disk; nullopt when it was flushed.
+std::optional<std::string> sync_error(const std::filesystem::path& path, int flags)
+{
+  const int descriptor = ::open(path.c_str(), flags | O_CLOEXEC);
+  if (descriptor < 0) {
+    return std::strerror(errno);
+  }
+  std::optional<std::string> reason;
+  if (::fsync(descriptor) != 0) {
+    reason = std::strerror(errno);
+  }
+  ::close(descriptor);
+  return reason;
+}
 }  // namespace
 
 auto hex_id(std::uint32_t id) -> std::string
@@ -176,8 +202,11 @@ auto read_record(const std::filesystem::path& file) -> BusRecord
   }
   try {
     return parse_record(YAML::Load(in), file);
-  } catch (const YAML::Exception& error) {
-    throw record_error(file, error.msg);
+  } catch (const RecordError&) {
+    throw;
+  } catch (const std::exception& error) {
+    // A YAML error's what() names the line and the column.
+    throw record_error(file, error.what());
   }
 }
 
@@ -187,18 +216,30 @@ void write_record(const std::filesystem::path& file, const BusRecord& record)
   const auto temporary = with_suffix(file, ".tmp");
   {
     std::ofstream out(temporary, std::ios::trunc);
-    out << text;
-    out.flush();
+    if (out) {
+      out << text;
+      out.flush();
+    }
     if (!out) {
+      const std::string reason = std::strerror(errno);
       std::error_code ignored;
       std::filesystem::remove(temporary, ignored);
-      throw record_error(file, "cannot be written");
+      throw record_error(file, "cannot be written: " + reason);
     }
   }
+  if (const auto reason = sync_error(temporary, O_WRONLY)) {
+    std::error_code ignored;
+    std::filesystem::remove(temporary, ignored);
+    throw record_error(file, "cannot be written: " + *reason);
+  }
   std::error_code error;
-  if (std::filesystem::exists(file)) {
-    std::filesystem::copy_file(file, with_suffix(file, ".previous"), std::filesystem::copy_options::overwrite_existing,
-                               error);
+  if (std::filesystem::exists(file, error)) {
+    const auto previous = with_suffix(file, ".previous");
+    // A previous record of another account cannot be overwritten, but it can be removed.
+    std::filesystem::remove(previous, error);
+    if (!error) {
+      std::filesystem::copy_file(file, previous, std::filesystem::copy_options::overwrite_existing, error);
+    }
   }
   if (!error) {
     std::filesystem::rename(temporary, file, error);
@@ -208,5 +249,8 @@ void write_record(const std::filesystem::path& file, const BusRecord& record)
     std::filesystem::remove(temporary, ignored);
     throw record_error(file, "cannot be replaced: " + error.message());
   }
+  const auto directory = file.has_parent_path() ? file.parent_path() : std::filesystem::path(".");
+  // The record is in place either way; a directory that cannot be flushed is not an error.
+  sync_error(directory, O_RDONLY | O_DIRECTORY);
 }
 }  // namespace duatic::ecat_interface::internal::bus_record

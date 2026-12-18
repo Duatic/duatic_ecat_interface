@@ -116,6 +116,7 @@ struct EthercatBus::BackendImpl
     const auto init_request_tp = HighPrecisionClock::now();
     const int device_count = ecx_config_init(&context_.context, FALSE);
     if (device_count <= 0) {
+      // bus_record tells this case by its text, see src/tools/bus_record/library_scan.cpp
       throw BackendError("No devices found on the bus", Backend::SOEM, device_count);
     }
 
@@ -166,6 +167,7 @@ struct EthercatBus::BackendImpl
                                       remaining(init_request_tp + params_.timeout_transition_back_to_init))) {
       log_state_change_failure(0, ec_state::EC_STATE_INIT);
       shutdown();
+      // bus_record tells this case by its text, see src/tools/bus_record/library_scan.cpp
       throw BackendError("Devices did not reach 'INIT' state - aborting initialization", Backend::SOEM);
     }
     read_device_emulation();
@@ -186,6 +188,7 @@ struct EthercatBus::BackendImpl
         !wait_for_device_target_state(0, ec_state::EC_STATE_PRE_OP, remaining(preop_deadline))) {
       log_state_change_failure(0, ec_state::EC_STATE_PRE_OP);
       shutdown();
+      // bus_record tells this case by its text, see src/tools/bus_record/library_scan.cpp
       throw BackendError("Devices did not reach 'PRE_OP' state - aborting initialization", Backend::SOEM);
     }
 

@@ -175,6 +175,59 @@ TEST(Comparison, GivesNoWarningBesideALabelDifference)
   EXPECT_TRUE(c.warnings.empty());
 }
 
+TEST(Comparison, WarnsOfASerialWhereNoneWasRecorded)
+{
+  Device with_serial{ 4, "Junction", 0xabcd, 0x5678, 1, DriveIdentity{ "T", "M", "Q" } };
+  const auto c = compare(record(), found_with(with_serial), {});
+  EXPECT_TRUE(c.differences.empty());
+  EXPECT_EQ(c.warnings, (Lines{ "position 4: serial Q, none recorded" }));
+}
+
+TEST(Comparison, GivesNoSerialWarningBesideAnotherProduct)
+{
+  Device other{ 4, "Junction", 0xabcd, 0x9999, 1, DriveIdentity{ "T", "M", "Q" } };
+  const auto c = compare(record(), found_with(other), {});
+  EXPECT_EQ(c.differences, (Lines{ "position 4: vendor 0x0000abcd product 0x00009999, recorded vendor 0x0000abcd "
+                                   "product 0x00005678" }));
+  EXPECT_TRUE(c.warnings.empty());
+}
+
+TEST(Comparison, WarnsOfAnotherTypeAndModel)
+{
+  auto flashed = drive_at(2, "B");
+  flashed.drive->type = "T2";
+  flashed.drive->model = "M2";
+  const auto c = compare(record(), found_with(flashed), {});
+  EXPECT_TRUE(c.differences.empty());
+  EXPECT_EQ(c.warnings, (Lines{ "position 2: type T2, recorded T", "position 2: model M2, recorded M" }));
+}
+
+TEST(UpdateOf, TakesAnotherTypeAndModel)
+{
+  auto flashed = drive_at(2, "B");
+  flashed.drive->type = "T2";
+  flashed.drive->model = "M2";
+  const auto u = update_of(record(), found_with(flashed));
+  EXPECT_TRUE(u.refusals.empty());
+  EXPECT_EQ(u.changes, (Lines{ "position 2: type T2 replaces T", "position 2: model M2 replaces M" }));
+  EXPECT_EQ(u.record.devices[1].drive->type, "T2");
+  EXPECT_EQ(u.record.devices[1].drive->model, "M2");
+}
+
+TEST(UpdateOf, KeepsTheRecordGivenWhenItRefuses)
+{
+  auto silent = drive_at(2, "Z");
+  silent.drive.reset();
+  silent.name = "Other";
+  const auto u = update_of(record(), found_with(silent));
+  ASSERT_FALSE(u.refusals.empty());
+  EXPECT_EQ(u.record.devices.size(), record().devices.size());
+  EXPECT_EQ(u.record.devices[1].name, "DuaDrive");
+  ASSERT_TRUE(u.record.devices[1].drive.has_value());
+  EXPECT_EQ(u.record.devices[1].drive->serial, "B");
+  EXPECT_EQ(u.record.written, record().written);
+}
+
 TEST(UpdateOf, TakesWhatAFlashChanged)
 {
   auto flashed = drive_at(2, "B");

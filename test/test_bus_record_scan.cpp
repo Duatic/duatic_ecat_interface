@@ -72,6 +72,19 @@ TEST(EthercatSocketOpen, ReadsAnEmptyTable)
   EXPECT_FALSE(ethercat_socket_open(table, 4));
 }
 
+TEST(EthercatSocketOpen, RefusesATableWithoutAHeader)
+{
+  std::istringstream table{ std::string() };
+  EXPECT_THROW(ethercat_socket_open(table, 4), BusScanError);
+}
+
+TEST(EthercatSocketOpen, ReadsPastARowThatDoesNotParse)
+{
+  std::istringstream table(std::string(kHeader) + "not a socket\n" +
+                           "000000005f2a3a4d 3      2    88a4   4     1 0      0      599105\n");
+  EXPECT_TRUE(ethercat_socket_open(table, 4));
+}
+
 TEST(PrintableOrEmpty, KeepsASerial)
 {
   EXPECT_EQ(printable_or_empty("DD-0042"), "DD-0042");

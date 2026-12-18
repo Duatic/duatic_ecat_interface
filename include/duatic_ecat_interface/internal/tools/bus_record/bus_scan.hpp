@@ -50,6 +50,12 @@ class BusScanError : public std::runtime_error
   using std::runtime_error::runtime_error;
 };
 
+/** @brief The bus was opened and devices answered, but not all reached the state a scan needs. */
+class BusNotReadyError : public BusScanError
+{
+  using BusScanError::BusScanError;
+};
+
 /** @brief Scans the named bus and gives its devices at positions 1 to N in order; throws BusScanError. */
 using BusScan = std::function<std::vector<Device>(const std::string& bus)>;
 
@@ -58,6 +64,8 @@ using BusScan = std::function<std::vector<Device>(const std::string& bus)>;
  * @param packet_sockets The table in the form of /proc/net/packet: a header line, then one line per socket.
  * @param interface_index The index of the interface.
  * @return True when a socket of protocol 0x88a4 is bound to the interface or to no interface.
+ * @throws BusScanError With the text "/proc/net/packet cannot be read" when the table has no header line or cannot be
+ * read to its end.
  */
 auto ethercat_socket_open(std::istream& packet_sockets, unsigned interface_index) -> bool;
 
@@ -65,7 +73,7 @@ auto ethercat_socket_open(std::istream& packet_sockets, unsigned interface_index
  * @brief Tells whether another EtherCAT master uses an interface.
  * @param bus The name of the interface.
  * @return True when an EtherCAT socket is open on it; false when it is not, or when the interface does not exist.
- * @throws BusScanError With the text "/proc/net/packet cannot be read" when the table cannot be opened.
+ * @throws BusScanError With the text "/proc/net/packet cannot be read" when the table cannot be opened or read.
  */
 auto bus_in_use(const std::string& bus) -> bool;
 
@@ -97,6 +105,7 @@ inline constexpr ObjectAddress model_object{ 0x1008, 0 };
  * @brief Scans the bus through the library.
  * @param bus The name of the interface.
  * @return The devices at positions 1 to N in order.
+ * @throws BusNotReadyError When devices answered but did not reach INIT or PRE-OP in time.
  * @throws BusScanError With the text "no such interface" when the interface does not exist, or when the bus cannot be
  * scanned.
  */

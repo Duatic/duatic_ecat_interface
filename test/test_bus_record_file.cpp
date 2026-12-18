@@ -164,6 +164,66 @@ TEST(BusRecordFile, RefusesARecordWithoutAnyDevice)
   }
 }
 
+TEST(BusRecordFile, RefusesAFormatBelowOne)
+{
+  const auto file = fresh_directory("bus_record_format_zero") / "zero.yaml";
+  write_text(file, "format: 0\nbus: ecat0\nwritten: x\ndevices: []\n");
+  try {
+    read_record(file);
+    FAIL() << "read_record accepted format 0";
+  } catch (const RecordError& error) {
+    EXPECT_EQ(std::string(error.what()), file.string() + ": format 0 is not a format of this tool");
+  }
+}
+
+TEST(BusRecordFile, RefusesADriveWithoutASerial)
+{
+  const auto file = fresh_directory("bus_record_empty_serial") / "empty_serial.yaml";
+  BusRecord record = example_record;
+  record.devices[0].drive->serial = "";
+  write_record(file, record);
+  try {
+    read_record(file);
+    FAIL() << "read_record accepted a drive without a serial";
+  } catch (const RecordError& error) {
+    EXPECT_EQ(std::string(error.what()), file.string() + ": position 1 has a drive without a serial");
+  }
+}
+
+TEST(BusRecordFile, NamesTheLineOfASyntaxError)
+{
+  const auto file = fresh_directory("bus_record_syntax") / "syntax.yaml";
+  write_text(file, "format: 1\nbus: ecat0\nwritten: a: b\n");
+  try {
+    read_record(file);
+    FAIL() << "read_record accepted a syntax error";
+  } catch (const RecordError& error) {
+    const std::string message = error.what();
+    EXPECT_EQ(message.find(file.string() + ":"), 0u) << message;
+    EXPECT_NE(message.find("line 3"), std::string::npos) << message;
+  }
+}
+
+TEST(BusRecordFile, RefusesADirectoryAsARecord)
+{
+  const auto directory = fresh_directory("bus_record_directory");
+  EXPECT_THROW(read_record(directory), RecordError);
+}
+
+TEST(BusRecordFile, SaysWhyItCannotWrite)
+{
+  const auto file = std::filesystem::temp_directory_path() / "bus_record_missing_directory" / "ecat0.yaml";
+  std::filesystem::remove_all(file.parent_path());
+  try {
+    write_record(file, example_record);
+    FAIL() << "write_record wrote into a directory that does not exist";
+  } catch (const RecordError& error) {
+    const std::string message = error.what();
+    EXPECT_EQ(message.find(file.string() + ":"), 0u) << message;
+    EXPECT_NE(message.find("cannot be written: "), std::string::npos) << message;
+  }
+}
+
 TEST(BusRecordFile, LeavesNoPartOfAFileWhenItCannotWrite)
 {
   const auto directory = std::filesystem::temp_directory_path() / "bus_record_missing_directory";
@@ -194,6 +254,7 @@ TEST(BusRecordFile, LeavesTheRecordInPlaceWhenThePreviousCannotBeKept)
   temporary += ".tmp";
   write_record(file, example_record);
   std::filesystem::create_directory(previous);
+  write_text(previous / "kept", "x");
   BusRecord second = example_record;
   second.written = "2026-12-19T08:00:00Z";
   EXPECT_THROW(write_record(file, second), RecordError);

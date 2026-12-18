@@ -48,7 +48,9 @@ constexpr unsigned kEthercatProtocol = 0x88a4;
 auto ethercat_socket_open(std::istream& packet_sockets, unsigned interface_index) -> bool
 {
   std::string line;
-  std::getline(packet_sockets, line);  // header
+  if (!std::getline(packet_sockets, line)) {
+    throw BusScanError("/proc/net/packet cannot be read");
+  }
   while (std::getline(packet_sockets, line)) {
     std::istringstream fields(line);
     std::string socket;
@@ -62,6 +64,9 @@ auto ethercat_socket_open(std::istream& packet_sockets, unsigned interface_index
     if (protocol == kEthercatProtocol && (interface == interface_index || interface == 0)) {
       return true;
     }
+  }
+  if (packet_sockets.bad()) {
+    throw BusScanError("/proc/net/packet cannot be read");
   }
   return false;
 }

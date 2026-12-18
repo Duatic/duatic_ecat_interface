@@ -49,6 +49,11 @@ namespace duatic::ecat_interface::internal::bus_record
 {
 namespace
 {
+// Text of the library's error for a bus without devices, from src/internal/soem/soem_backend.cpp.
+constexpr std::string_view no_devices_text = "No devices found on the bus";
+// Text of the library's errors for devices that do not reach INIT or PRE_OP, from src/internal/soem/soem_backend.cpp.
+constexpr std::string_view not_ready_text = "did not reach";
+
 /** Shuts the bus down when it goes out of scope; a failure of the shutdown is not reported. */
 class BusShutdown
 {
@@ -99,10 +104,15 @@ auto scan_with_library(const std::string& bus_name) -> std::vector<Device>
   try {
     bus.initialize();
   } catch (const BackendError& error) {
-    if (std::string_view(error.what()).find("No devices found on the bus") != std::string_view::npos) {
+    // The plain message, without the backend in front and the error code behind.
+    const std::string text = error.std::runtime_error::what();
+    if (text.find(no_devices_text) != std::string::npos) {
       return {};
     }
-    throw BusScanError(error.what());
+    if (text.find(not_ready_text) != std::string::npos) {
+      throw BusNotReadyError(text);
+    }
+    throw BusScanError(text);
   } catch (const std::exception& error) {
     throw BusScanError(error.what());
   }
@@ -110,6 +120,8 @@ auto scan_with_library(const std::string& bus_name) -> std::vector<Device>
   std::vector<DeviceInfo> infos;
   try {
     infos = bus.scan();
+  } catch (const BackendError& error) {
+    throw BusScanError(error.std::runtime_error::what());
   } catch (const std::exception& error) {
     throw BusScanError(error.what());
   }
@@ -122,7 +134,7 @@ auto scan_with_library(const std::string& bus_name) -> std::vector<Device>
     }
     Device device;
     device.position = info.id;
-    device.name = info.name;
+    device.name = printable_or_empty(info.name);
     device.vendor_id = info.vendor_id;
     device.product_code = info.product_id;
     device.revision = info.revision;

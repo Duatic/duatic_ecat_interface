@@ -183,6 +183,9 @@ auto compare(const BusRecord& record, const std::vector<Device>& found, const La
     if (label_lines.count(recorded.position) != 0) {
       continue;
     }
+    if (!recorded.drive && now->drive) {
+      comparison.warnings.push_back(where + ": serial " + now->drive->serial + ", none recorded");
+    }
     for (const auto& change : field_changes(recorded, *now)) {
       comparison.warnings.push_back(where + ": " + change.name + " " + change.found + ", recorded " + change.recorded);
     }

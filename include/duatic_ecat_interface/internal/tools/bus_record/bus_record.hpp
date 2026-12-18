@@ -100,8 +100,9 @@ auto default_record_file(const std::string& bus) -> std::filesystem::path;
  * @brief Reads a record file.
  * @param file Path of the file.
  * @return The record in the file.
- * @throws RecordError if the file is missing, is not a record, has a newer format than this tool reads, or its
- *         devices are not at positions 1 to N in that order, or it lists no device.
+ * @throws RecordError if the file is missing, is not a record, has a format below 1 or newer than this tool reads, or
+ *         its devices are not at positions 1 to N in that order, or it lists no device, or a drive in it has an empty
+ *         serial.
  */
 auto read_record(const std::filesystem::path& file) -> BusRecord;
 
@@ -109,7 +110,8 @@ auto read_record(const std::filesystem::path& file) -> BusRecord;
  * @brief Writes a record file; a file it replaces is kept as <file>.previous.
  * @param file Path of the file; its directory must exist.
  * @param record The record to write.
- * @throws RecordError if the file cannot be written; then no file is left behind.
+ * @throws RecordError if the file cannot be written or flushed to the disk, with the system's reason; then no file is
+ *         left behind.
  */
 void write_record(const std::filesystem::path& file, const BusRecord& record);
 }  // namespace duatic::ecat_interface::internal::bus_record

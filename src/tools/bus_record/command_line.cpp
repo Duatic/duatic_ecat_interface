@@ -165,7 +165,8 @@ int validate_bus(const Command& command, const Environment& environment, const s
     line(err, "warning: " + warning);
   }
   if (!different && !comparison.warnings.empty()) {
-    line(out, "bus_record update --bus " + bus + " brings the record up to date");
+    line(out, "bus_record update --bus " + bus + (command.record ? " --record " + file.string() : "") +
+                  " brings the record up to date");
   }
   return different ? exit_different : exit_equal;
 }
@@ -190,6 +191,7 @@ int write_bus(const Command& command, const Environment& environment, const std:
   auto found = environment.scan(bus);
   if (found.empty()) {
     line(err, bus + ": no device answers, nothing written");
+    line(err, "run ecat_ports " + bus + " to see the ports");
     return exit_different;
   }
   std::sort(found.begin(), found.end(), [](const Device& a, const Device& b) { return a.position < b.position; });
@@ -228,11 +230,15 @@ int update_bus(const Environment& environment, const std::string& bus, const std
   if (!record) {
     return exit_cannot_check;
   }
-  Update update = update_of(*record, environment.scan(bus));
+  const auto found = environment.scan(bus);
+  Update update = update_of(*record, found);
   if (!update.refusals.empty()) {
     line(err, bus + ": not updated");
     for (const auto& refusal : update.refusals) {
       line(err, refusal);
+    }
+    if (found.empty()) {
+      line(err, "run ecat_ports " + bus + " to see the ports");
     }
     return exit_cannot_check;
   }
@@ -272,6 +278,10 @@ int run_bus(const Command& command, const Environment& environment, const std::s
     return validate_bus(command, environment, bus, file, out, err);
   } catch (const RecordError& error) {
     return cannot_check(err, bus, error.what());
+  } catch (const BusNotReadyError& error) {
+    line(err, bus + ": " + error.what());
+    // Devices still coming up are a difference for write and validate; an update that cannot see the bus refuses.
+    return command.verb == Verb::Update ? exit_cannot_check : exit_different;
   } catch (const BusScanError& error) {
     return cannot_check(err, bus, error.what());
   }
@@ -301,6 +311,8 @@ auto parse_command_line(const std::vector<std::string>& arguments) -> Command
   if (arguments.empty()) {
     throw UsageError("no verb given, expected write, validate or update");
   }
+  Command command;
+  command.verb = parse_verb(arguments.front());
   for (const auto& argument : arguments) {
     if (argument.rfind("--force=", 0) == 0 || argument.rfind("--pass-when-in-use=", 0) == 0) {
       throw UsageError("'" + argument + "' is a flag and takes no value");
@@ -321,12 +333,14 @@ auto parse_command_line(const std::vector<std::string>& arguments) -> Command
     throw UsageError("unexpected argument '" + parsed.unmatched().front() + "'");
   }
 
-  Command command;
-  command.verb = parse_verb(arguments.front());
   command.force = parsed.count("force") > 0;
   command.pass_when_in_use = parsed.count("pass-when-in-use") > 0;
   if (parsed.count("record") > 0) {
-    command.record = std::filesystem::path(parsed["record"].as<std::string>());
+    const auto record = parsed["record"].as<std::string>();
+    if (record.empty() || record.rfind("--", 0) == 0) {
+      throw UsageError("--record takes a path, not '" + record + "'");
+    }
+    command.record = std::filesystem::path(record);
   }
   // Each occurrence in order; a value keeps any comma it holds.
   for (const auto& argument : parsed.arguments()) {
@@ -366,6 +380,9 @@ auto parse_command_line(const std::vector<std::string>& arguments) -> Command
 
 auto run(const Command& command, const Environment& environment, std::ostream& out, std::ostream& err) -> int
 {
+  if (command.buses.empty()) {
+    return exit_cannot_check;
+  }
   int code = exit_equal;
   for (const auto& bus : command.buses) {
     code = std::max(code, run_bus(command, environment, bus, out, err));
