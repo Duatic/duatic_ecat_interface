@@ -987,6 +987,7 @@ private:
   std::atomic<BusState> state_{ BusState::PreInit };
   std::optional<HighPrecisionTimeStamp> activation_start_tp_{};
   std::optional<HighPrecisionTimeStamp> last_mailbox_poll_tp_{};
+  std::optional<HighPrecisionTimeStamp> last_esc_diagnostics_tp_{};
 
   // Everything update thread related
   mutable PriorityInheritingMutex pdo_update_mutex_;
@@ -1700,8 +1701,8 @@ private:
       return true;
     } else {
       // If the bus is in operational state we can perform bus diagnostics in the background
-      // but this has a timing impact
-      if (is_diagnostics_enabled(params_.diagnostics.esc_diagnostics)) {
+      // but this has a timing impact, so it only runs every esc_diagnostics_interval
+      if (is_diagnostics_enabled(params_.diagnostics.esc_diagnostics) && esc_diagnostics_due()) {
         update_device_status();
         if (is_diagnostics_enabled(params_.diagnostics.esc_port_diagnostics)) {
           update_port_diagnostics();
@@ -1711,6 +1712,17 @@ private:
     return is_diagnostics_enabled(params_.diagnostics.mailbox_diagnostics) ||
            is_diagnostics_enabled(params_.diagnostics.esc_diagnostics) ||
            is_diagnostics_enabled(params_.diagnostics.esc_port_diagnostics);
+  }
+
+  // Service thread: true if esc_diagnostics_interval has passed since the last time this returned true
+  bool esc_diagnostics_due()
+  {
+    const auto now = HighPrecisionClock::now();
+    if (last_esc_diagnostics_tp_ && now - *last_esc_diagnostics_tp_ < params_.diagnostics.esc_diagnostics_interval) {
+      return false;
+    }
+    last_esc_diagnostics_tp_ = now;
+    return true;
   }
 
   // RT thread: counts the cycle in lock free counters, diagnostics() puts them into the snapshot
