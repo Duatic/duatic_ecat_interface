@@ -73,6 +73,7 @@ target_link_libraries(bus_scanner duatic_ecat_interface cxxopts::cxxopts)
 add_library(bus_record_parts STATIC
   src/tools/bus_record/bus_record.cpp
   src/tools/bus_record/comparison.cpp
+  src/tools/bus_record/bus_scan.cpp
 )
 target_compile_features(bus_record_parts PUBLIC cxx_std_20)
 target_include_directories(bus_record_parts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -146,6 +147,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_bus_record_comparison
     test/test_bus_record_comparison.cpp
   )
+  ament_add_gtest(test_bus_record_scan
+    test/test_bus_record_scan.cpp
+  )
 
   target_link_libraries(test_precision_update_rate
     duatic_ecat_interface
@@ -169,6 +173,9 @@ if(BUILD_TESTING)
     bus_record_parts
   )
   target_link_libraries(test_bus_record_comparison
+    bus_record_parts
+  )
+  target_link_libraries(test_bus_record_scan
     bus_record_parts
   )
 endif()
