@@ -97,7 +97,8 @@ inline constexpr ObjectAddress model_object{ 0x1008, 0 };
  * @brief Scans the bus through the library.
  * @param bus The name of the interface.
  * @return The devices at positions 1 to N in order.
- * @throws BusScanError When the bus cannot be scanned.
+ * @throws BusScanError With the text "no such interface" when the interface does not exist, or when the bus cannot be
+ * scanned.
  */
 auto scan_with_library(const std::string& bus) -> std::vector<Device>;
 }  // namespace duatic::ecat_interface::internal::bus_record

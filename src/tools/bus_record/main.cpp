@@ -69,7 +69,7 @@ int main(int argc, char** argv)
 
   try {
     if (std::getenv("DUATIC_LOG_LEVEL") == nullptr) {
-      logging::set_level(logging::Default, logging::LogLevel::Error);
+      logging::set_level(logging::Default, logging::LogLevel::Fatal);
     }
     const auto command = parse_command_line(arguments);
     const Environment environment{ scan_with_library, bus_in_use, utc_now };

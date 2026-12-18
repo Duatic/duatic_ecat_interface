@@ -30,6 +30,8 @@
  * D-33415 Verl, Germany (www.beckhoff.com).
  */
 
+#include <net/if.h>
+
 #include <cstddef>
 #include <exception>
 #include <optional>
@@ -87,6 +89,10 @@ auto read_text(EthercatBus& bus, const DeviceId id, const ObjectAddress& object)
 
 auto scan_with_library(const std::string& bus_name) -> std::vector<Device>
 {
+  if (if_nametoindex(bus_name.c_str()) == 0) {
+    throw BusScanError("no such interface");
+  }
+
   EthercatBus bus(EthercatBus::Parameters{ .interface = bus_name });
   const BusShutdown shutdown_on_exit(bus);
 
