@@ -20,6 +20,7 @@
 
   <!--Tooling dependencies-->
   <depend>libcxxopts-dev</depend>
+  <depend>yaml-cpp</depend>
 
   <export>
     <build_type>ament_cmake</build_type>
