@@ -64,6 +64,12 @@ target_link_libraries(demo duatic_ecat_interface)
 # Tooling
 find_package(cxxopts REQUIRED)
 find_package(yaml-cpp REQUIRED)
+# yaml-cpp 0.7 exports the target without a namespace
+if(TARGET yaml-cpp::yaml-cpp)
+  set(BUS_RECORD_YAML_TARGET yaml-cpp::yaml-cpp)
+else()
+  set(BUS_RECORD_YAML_TARGET yaml-cpp)
+endif()
 add_executable(bus_scanner ./src/tools/bus_scanner.cpp)
 target_compile_features(bus_scanner PUBLIC c_std_99 cxx_std_20)
 target_include_directories(bus_scanner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -82,7 +88,7 @@ add_library(bus_record_parts STATIC
 )
 target_compile_features(bus_record_parts PUBLIC cxx_std_20)
 target_include_directories(bus_record_parts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(bus_record_parts PUBLIC yaml-cpp::yaml-cpp cxxopts::cxxopts)
+target_link_libraries(bus_record_parts PUBLIC ${BUS_RECORD_YAML_TARGET} cxxopts::cxxopts)
 target_compile_options(bus_record_parts PRIVATE
   -Wall
   -Wextra

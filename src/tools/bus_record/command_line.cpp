@@ -33,6 +33,7 @@
 #include "duatic_ecat_interface/internal/tools/bus_record/command_line.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <system_error>
 #include <utility>
 
@@ -313,7 +314,7 @@ auto parse_command_line(const std::vector<std::string>& arguments) -> Command
   cxxopts::ParseResult parsed;
   try {
     parsed = options.parse(static_cast<int>(argv.size()), argv.data());
-  } catch (const cxxopts::exceptions::exception& error) {
+  } catch (const std::exception& error) {
     throw UsageError(error.what());
   }
   if (!parsed.unmatched().empty()) {
