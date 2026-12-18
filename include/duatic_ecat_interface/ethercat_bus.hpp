@@ -146,6 +146,7 @@ public:
 
     // How long one cycle waits for its process data frames to come back. A lost frame costs this much of the cycle.
     // Unset: 3/4 of cycle_time, at most 2 ms (SOEM's default, also used when there is no cycle time)
+    // SOEM only: the EtherLab backend does not wait, a cycle receives the frames the previous one sent
     std::optional<std::chrono::microseconds> pdo_receive_timeout{};
 
     // Invalid process data cycles tolerated in a row once the bus is operational, the next one is a process data
@@ -280,6 +281,7 @@ public:
    * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
    * mailbox polls. If SDO latency matters, set a small timer slack on the calling thread
    * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
+   * SOEM only: with the EtherLab backend the caller waits in the master's ioctl, without polling.
    */
   SDOReadResult read_sdo_untyped(std::span<uint8_t> data, const DeviceId device_id, const SDOIndex index,
                                  const SDOSubIndex sub_index, bool check_size = true);
@@ -292,6 +294,7 @@ public:
    * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
    * mailbox polls. If SDO latency matters, set a small timer slack on the calling thread
    * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
+   * SOEM only: with the EtherLab backend the caller waits in the master's ioctl, without polling.
    */
   SDOWriteResult write_sdo_untyped(std::span<const uint8_t> data, const DeviceId device_id, const SDOIndex index,
                                    const SDOSubIndex sub_index);
@@ -358,6 +361,7 @@ public:
    * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
    * mailbox polls. If transfer latency matters, set a small timer slack on the calling thread
    * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
+   * SOEM only: with the EtherLab backend the caller waits in the master's ioctl, without polling.
    * @note thread safe
    */
   FoEWriteResult foe_write(const DeviceId device_id, const std::string& file_name, std::span<const uint8_t> data);
@@ -369,6 +373,7 @@ public:
    * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
    * mailbox polls. If transfer latency matters, set a small timer slack on the calling thread
    * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
+   * SOEM only: with the EtherLab backend the caller waits in the master's ioctl, without polling.
    * @note thread safe
    */
   FoEReadValue foe_read(const DeviceId device_id, const std::string& file_name, std::span<uint8_t> buffer);

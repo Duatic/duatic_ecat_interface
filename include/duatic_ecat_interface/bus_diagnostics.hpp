@@ -75,6 +75,7 @@ struct DiagnosticsOptions
   // Every poll puts mailbox frames on the wire between the cyclic process data frames and delays the frame behind
   // them by their wire time (estimate, unmeasured: about 20-30 us for 256 bytes at 100 Mbit). A coarser interval, the
   // esc diagnostics settings below and 1 Gbit links reduce this jitter.
+  // With the EtherLab backend a poll only pops the emergencies its master collected, it sends no frames.
   std::chrono::milliseconds mailbox_poll_interval{ 100 };
   // Diagnostics related to esc (this is mostly tracking state changes of an esc)
   DiagnosticsLevel esc_diagnostics{ DiagnosticsLevel::Off };
