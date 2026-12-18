@@ -78,6 +78,7 @@ constexpr RegisterAddress register_al_status_code = 0x0134;
 constexpr RegisterAddress register_pdi_control = 0x0140;
 constexpr RegisterAddress register_rx_error_counter = 0x0300;
 constexpr RegisterAddress register_lost_link_counter = 0x0310;
+constexpr RegisterAddress register_dc_system_time_difference = 0x092C;
 
 // Device emulation bit of the PDI Control register 0x0140 read as 16 bit: 0x0141.0 (ETG.1000.4 Table 35)
 constexpr uint16_t pdi_control_device_emulation = 0x0100;
@@ -1795,6 +1796,12 @@ private:
     read_register(device_id, register_lost_link_counter, lost_link);
     const auto dl = static_cast<uint16_t>(dl_status[0] | (dl_status[1] << 8));
 
+    // DC devices only: raw System Time Difference (see ESCStatus::dc_system_time_difference)
+    std::array<uint8_t, 4> time_difference{};
+    const auto& slave = slaves_[device_id];
+    const bool time_difference_read = slave.info.has_dc && slave.has_dc_system_time &&
+                                      read_register(device_id, register_dc_system_time_difference, time_difference);
+
     std::array<ESCPortHealth, 4> ports{};
     for (std::size_t p = 0; p < 4; ++p) {
       // Physical link bits per port sit at bits 4-7 of DL Status
@@ -1809,6 +1816,11 @@ private:
       latest_diagnostics_.slaves[current_selected_diagnostics_slave_].ports = ports;
       latest_diagnostics_.slaves[current_selected_diagnostics_slave_].ports_update_timestamp =
           HighPrecisionClock::now();
+      if (time_difference_read) {
+        latest_diagnostics_.slaves[current_selected_diagnostics_slave_].dc_system_time_difference =
+            static_cast<uint32_t>(time_difference[0]) | static_cast<uint32_t>(time_difference[1]) << 8 |
+            static_cast<uint32_t>(time_difference[2]) << 16 | static_cast<uint32_t>(time_difference[3]) << 24;
+      }
     }
     current_selected_diagnostics_slave_ += 1;
   }
