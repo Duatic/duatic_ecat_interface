@@ -68,6 +68,10 @@ add_executable(bus_scanner ./src/tools/bus_scanner.cpp)
 target_compile_features(bus_scanner PUBLIC c_std_99 cxx_std_20)
 target_include_directories(bus_scanner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(bus_scanner duatic_ecat_interface cxxopts::cxxopts)
+add_executable(bus_record ./src/tools/bus_record/main.cpp ./src/tools/bus_record/library_scan.cpp)
+target_compile_features(bus_record PUBLIC c_std_99 cxx_std_20)
+target_include_directories(bus_record PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(bus_record bus_record_parts duatic_ecat_interface cxxopts::cxxopts)
 
 
 add_library(bus_record_parts STATIC
@@ -118,7 +122,7 @@ install(
 )
 
 install(
-  TARGETS bus_scanner
+  TARGETS bus_scanner bus_record
   DESTINATION lib/${PROJECT_NAME}
 )
 

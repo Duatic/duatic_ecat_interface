@@ -32,6 +32,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <istream>
 #include <stdexcept>
@@ -75,6 +76,22 @@ auto bus_in_use(const std::string& bus) -> bool;
  * (0x20 to 0x7e).
  */
 auto printable_or_empty(std::string_view bytes) -> std::string;
+
+/** @brief The address of an object in a device's object dictionary. */
+struct ObjectAddress
+{
+  /** @brief The index of the object. */
+  std::uint16_t index;
+  /** @brief The sub-index of the object. */
+  std::uint8_t sub_index;
+};
+
+/** @brief The object that holds the serial of a drive; the objects of Duatic's drives. */
+inline constexpr ObjectAddress serial_object{ 0x7072, 0 };
+/** @brief The object that holds the type of a drive. */
+inline constexpr ObjectAddress type_object{ 0x7077, 1 };
+/** @brief The object that holds the model of a drive. */
+inline constexpr ObjectAddress model_object{ 0x1008, 0 };
 
 /**
  * @brief Scans the bus through the library.
