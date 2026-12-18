@@ -37,18 +37,18 @@
 namespace duatic::ecat_interface::nic
 {
 /**
- * @brief Check whether a network interface is administratively up.
+ * @brief Check whether a network interface is up and has a carrier.
  *
  * Queries the interface flags via the SIOCGIFFLAGS ioctl and tests for
- * IFF_UP. This corresponds to the "UP" flag shown by `ip link show`, i.e.
- * the interface is enabled by configuration. It does not indicate whether
- * a carrier is present (no cable, no link partner) or whether an address
- * has been assigned.
+ * IFF_UP and IFF_RUNNING. IFF_RUNNING is the operational state of the
+ * interface: without a carrier (no cable, no link partner) it is not set,
+ * so a pulled cable reads as down. Whether an address has been assigned
+ * is not checked.
  *
  * @param interface_name Name of the interface, e.g. "eth0". Must be
  *                       non-empty and shorter than IFNAMSIZ.
  *
- * @return true if the interface exists and has IFF_UP set,
+ * @return true if the interface exists and has IFF_UP and IFF_RUNNING set,
  *         false otherwise — including when the name is invalid, the
  *         interface does not exist, or the socket/ioctl call fails.
  */

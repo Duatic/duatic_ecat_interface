@@ -36,6 +36,7 @@
 #include <vector>
 #include <cstdint>
 #include <chrono>
+#include <optional>
 #include <string>
 
 #include <duatic_message_logger/log.hpp>
@@ -139,6 +140,10 @@ public:
 
     // Configure various diagnostic options related to the bus
     DiagnosticsOptions diagnostics{};
+
+    // How long one cycle waits for its process data frames to come back. A lost frame costs this much of the cycle.
+    // Unset: 3/4 of cycle_time, at most 2 ms (SOEM's default, also used when there is no cycle time)
+    std::optional<std::chrono::microseconds> pdo_receive_timeout{};
   };
 
   explicit EthercatBus(const Parameters& params);
@@ -248,6 +253,9 @@ public:
    * @throws BackendError if the bus is not initialized yet
    * @note thread safe
    * @note this works for every device on the bus, also before an EthercatDevice was acquired for it
+   * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
+   * mailbox polls. If SDO latency matters, set a small timer slack on the calling thread
+   * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
    */
   SDOReadResult read_sdo_untyped(std::span<uint8_t> data, const DeviceId device_id, const SDOIndex index,
                                  const SDOSubIndex sub_index, bool check_size = true);
@@ -257,6 +265,9 @@ public:
    * @throws BackendError if the bus is not initialized yet
    * @note thread safe
    * @note this works for every device on the bus, also before an EthercatDevice was acquired for it
+   * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
+   * mailbox polls. If SDO latency matters, set a small timer slack on the calling thread
+   * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
    */
   SDOWriteResult write_sdo_untyped(std::span<const uint8_t> data, const DeviceId device_id, const SDOIndex index,
                                    const SDOSubIndex sub_index);
@@ -317,11 +328,23 @@ public:
   bool change_device_state(const DeviceId device_id, const EthercatDeviceState target_state, bool blocking = true);
   /**
    * @brief foe_write - perform a file write via ethercat
+   * @warning The transfer holds the bus-wide mailbox mutex for its whole duration (a firmware flash can take
+   * minutes). SDO/OD access to all other drives and the emergency poll wait until it is finished. Flashing is a
+   * service operation: do it while the machine is not running.
+   * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
+   * mailbox polls. If transfer latency matters, set a small timer slack on the calling thread
+   * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
    * @note thread safe
    */
   FoEWriteResult foe_write(const DeviceId device_id, const std::string& file_name, std::span<const uint8_t> data);
   /**
    * @brief foe_read - perform a file read via ethercat
+   * @warning The transfer holds the bus-wide mailbox mutex for its whole duration (a firmware flash can take
+   * minutes). SDO/OD access to all other drives and the emergency poll wait until it is finished. Flashing is a
+   * service operation: do it while the machine is not running.
+   * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
+   * mailbox polls. If transfer latency matters, set a small timer slack on the calling thread
+   * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
    * @note thread safe
    */
   FoEReadValue foe_read(const DeviceId device_id, const std::string& file_name, std::span<uint8_t> buffer);
