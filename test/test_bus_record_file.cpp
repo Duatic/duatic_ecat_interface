@@ -152,6 +152,18 @@ TEST(BusRecordFile, RefusesAFileWithoutDevices)
   }
 }
 
+TEST(BusRecordFile, RefusesARecordWithoutAnyDevice)
+{
+  const auto file = fresh_directory("bus_record_empty_devices") / "empty.yaml";
+  write_text(file, "format: 1\nbus: ecat0\nwritten: x\ndevices: []\n");
+  try {
+    read_record(file);
+    FAIL() << "read_record accepted a record without any device";
+  } catch (const RecordError& error) {
+    EXPECT_EQ(std::string(error.what()), file.string() + ": lists no device");
+  }
+}
+
 TEST(BusRecordFile, LeavesNoPartOfAFileWhenItCannotWrite)
 {
   const auto directory = std::filesystem::temp_directory_path() / "bus_record_missing_directory";

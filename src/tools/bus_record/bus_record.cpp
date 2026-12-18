@@ -114,6 +114,9 @@ BusRecord parse_record(const YAML::Node& root, const std::filesystem::path& file
                                    std::to_string(expected) + " was expected");
     }
   }
+  if (record.devices.empty()) {
+    throw record_error(file, "lists no device");
+  }
   record.written = required_as<std::string>(root, "written", file);
   return record;
 }

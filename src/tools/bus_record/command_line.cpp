@@ -46,16 +46,17 @@ constexpr std::size_t max_bus_name_length = 15;
 
 bool is_bus_name(const std::string& name)
 {
-  return !name.empty() && name.size() <= max_bus_name_length && std::all_of(name.begin(), name.end(), [](char c) {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' ||
-           c == '-';
-  });
+  return !name.empty() && name.size() <= max_bus_name_length && name.front() != '-' &&
+         std::all_of(name.begin(), name.end(), [](char c) {
+           return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' ||
+                  c == '-';
+         });
 }
 
 std::string checked_bus(const std::string& name)
 {
   if (!is_bus_name(name)) {
-    throw UsageError("'" + name + "' is not a bus name, expected 1 to 15 of A-Z a-z 0-9 _ . -");
+    throw UsageError("'" + name + "' is not a bus name, expected 1 to 15 of A-Z a-z 0-9 _ . -, not starting with -");
   }
   return name;
 }
@@ -146,7 +147,8 @@ int validate_bus(const Command& command, const Environment& environment, const s
   const auto labels = command.labels.find(bus);
   const Comparison comparison = compare(*record, found, labels == command.labels.end() ? Labels{} : labels->second);
 
-  if (comparison.differences.empty()) {
+  const bool different = found.empty() || !comparison.differences.empty();
+  if (!different) {
     line(out, bus + ": matches " + file.string() +
                   (comparison.warnings.empty() ? "" : ", with " + noun(comparison.warnings.size(), "warning")));
   } else {
@@ -161,10 +163,10 @@ int validate_bus(const Command& command, const Environment& environment, const s
   for (const auto& warning : comparison.warnings) {
     line(err, "warning: " + warning);
   }
-  if (comparison.differences.empty() && !comparison.warnings.empty()) {
+  if (!different && !comparison.warnings.empty()) {
     line(out, "bus_record update --bus " + bus + " brings the record up to date");
   }
-  return comparison.differences.empty() ? exit_equal : exit_different;
+  return different ? exit_different : exit_equal;
 }
 
 // "1, 3 and 5" for the positions 1, 3 and 5.
@@ -288,18 +290,25 @@ auto parse_command_line(const std::vector<std::string>& arguments) -> Command
   cxxopts::Options options("bus_record");
   // clang-format off
   options.add_options()
-    ("verb", "", cxxopts::value<std::string>())
     ("bus", "", cxxopts::value<std::string>())
     ("record", "", cxxopts::value<std::string>())
     ("label", "", cxxopts::value<std::string>())
     ("force", "")
     ("pass-when-in-use", "");
   // clang-format on
-  options.parse_positional({ "verb" });
+
+  if (arguments.empty()) {
+    throw UsageError("no verb given, expected write, validate or update");
+  }
+  for (const auto& argument : arguments) {
+    if (argument.rfind("--force=", 0) == 0 || argument.rfind("--pass-when-in-use=", 0) == 0) {
+      throw UsageError("'" + argument + "' is a flag and takes no value");
+    }
+  }
 
   std::vector<const char*> argv{ "bus_record" };
-  for (const auto& argument : arguments) {
-    argv.push_back(argument.c_str());
+  for (std::size_t i = 1; i < arguments.size(); ++i) {
+    argv.push_back(arguments[i].c_str());
   }
   cxxopts::ParseResult parsed;
   try {
@@ -307,15 +316,12 @@ auto parse_command_line(const std::vector<std::string>& arguments) -> Command
   } catch (const cxxopts::exceptions::exception& error) {
     throw UsageError(error.what());
   }
-  if (parsed.count("verb") == 0) {
-    throw UsageError("no verb given, expected write, validate or update");
-  }
   if (!parsed.unmatched().empty()) {
     throw UsageError("unexpected argument '" + parsed.unmatched().front() + "'");
   }
 
   Command command;
-  command.verb = parse_verb(parsed["verb"].as<std::string>());
+  command.verb = parse_verb(arguments.front());
   command.force = parsed.count("force") > 0;
   command.pass_when_in_use = parsed.count("pass-when-in-use") > 0;
   if (parsed.count("record") > 0) {

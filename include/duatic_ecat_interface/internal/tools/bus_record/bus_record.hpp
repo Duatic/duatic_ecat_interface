@@ -101,7 +101,7 @@ auto default_record_file(const std::string& bus) -> std::filesystem::path;
  * @param file Path of the file.
  * @return The record in the file.
  * @throws RecordError if the file is missing, is not a record, has a newer format than this tool reads, or its
- *         devices are not at positions 1 to N in that order.
+ *         devices are not at positions 1 to N in that order, or it lists no device.
  */
 auto read_record(const std::filesystem::path& file) -> BusRecord;
 

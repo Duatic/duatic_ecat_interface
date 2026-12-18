@@ -125,7 +125,8 @@ std::vector<FieldChange> field_changes(const Device& recorded, const Device& fou
 
 std::string count_line(std::size_t found, std::size_t recorded)
 {
-  return std::to_string(found) + " devices answer, " + std::to_string(recorded) + " recorded";
+  return std::to_string(found) + (found == 1 ? " device answers, " : " devices answer, ") + std::to_string(recorded) +
+         " recorded";
 }
 }  // namespace
 

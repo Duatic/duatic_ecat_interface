@@ -258,6 +258,17 @@ TEST(BusRecordCommandLine, RefusesWhatItDoesNotKnow)
   expect_usage_error("validate --bus ecat0 --record");
   expect_usage_error("validate ecat0");
   expect_usage_error("validate update --bus ecat0");
+  expect_usage_error("validate --verb write --bus ecat0");
+  expect_usage_error("validate --verb update --bus ecat0");
+  expect_usage_error("validate --bus --force");
+  expect_usage_error("validate --label -x:1=a");
+}
+
+TEST(ParseCommandLine, RefusesAValueOnAFlag)
+{
+  expect_usage_error("write --bus ecat0 --force=false");
+  expect_usage_error("write --bus ecat0 --force=true");
+  expect_usage_error("validate --bus ecat0 --pass-when-in-use=false");
 }
 
 TEST(BusRecordCommandLine, GivesTheThreeUsageLines)
@@ -337,6 +348,14 @@ TEST_F(BusRecordRun, ValidateWhenNoDeviceAnswers)
   EXPECT_EQ(result.out, "ecat0: 1 difference from " + file_.string() +
                             "\n0 devices answer, 2 recorded\nrun ecat_ports ecat0 to see the ports\n");
   EXPECT_EQ(result.err, "");
+}
+
+TEST_F(BusRecordRun, ValidateWhenOneDeviceAnswers)
+{
+  write_record(file_, record_of("ecat0"));
+  const auto result = run_with(command(Verb::Validate), environment_for({ drive_at(1, "A") }));
+  EXPECT_EQ(result.code, 1);
+  EXPECT_EQ(result.out, "ecat0: 1 difference from " + file_.string() + "\n1 device answers, 2 recorded\n");
 }
 
 TEST_F(BusRecordRun, ReportsAMissingRecord)
@@ -612,6 +631,6 @@ TEST_F(BusRecordRun, RefusesAnUpdateTheRulesRefuse)
   const auto result = run_with(command(Verb::Update), environment_for({ drive_at(1, "A") }));
   EXPECT_EQ(result.code, 2);
   EXPECT_EQ(result.out, "");
-  EXPECT_EQ(result.err, "ecat0: not updated\n1 devices answer, 2 recorded\n");
+  EXPECT_EQ(result.err, "ecat0: not updated\n1 device answers, 2 recorded\n");
   EXPECT_EQ(text_of(file_), before);
 }

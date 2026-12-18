@@ -100,6 +100,12 @@ TEST(Comparison, ReadsASwapAsASwap)
                                                                                                                 ")" }));
 }
 
+TEST(Comparison, CountsOneDeviceThatAnswersInTheSingular)
+{
+  const std::vector<Device> first{ record().devices[0] };
+  EXPECT_EQ(compare(record(), first, {}).differences, (Lines{ "1 device answers, 4 recorded" }));
+}
+
 TEST(Comparison, CountsTheDevicesThatAnswer)
 {
   const std::vector<Device> first_two{ record().devices[0], record().devices[1] };
@@ -204,6 +210,12 @@ TEST(UpdateOf, RefusesMovedDrives)
                                                                                                          "have "
                                                                                                          "moved" }));
   EXPECT_TRUE(u.changes.empty());
+}
+
+TEST(UpdateOf, RefusesWhenOneDeviceAnswers)
+{
+  const std::vector<Device> first{ record().devices[0] };
+  EXPECT_EQ(update_of(record(), first).refusals, (Lines{ "1 device answers, 4 recorded" }));
 }
 
 TEST(UpdateOf, RefusesAMissingDevice)
