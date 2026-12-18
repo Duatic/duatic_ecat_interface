@@ -54,7 +54,7 @@ ros2 run duatic_ecat_interface bus_record validate --bus ecat0
 ros2 run duatic_ecat_interface bus_record update --bus ecat0
 ```
 
-`update` brings the record in line with the bus and says what changed. It refuses when a recorded serial is found at another position or when a device no longer answers.
+`update` brings the record in line with the bus and says what changed. It refuses when fewer or more devices answer than the record lists, when a recorded serial is found at another position and the position that recorded it no longer gives it, and when a position recorded with a serial gives none now. Use `write --force` when the new set of devices is meant.
 
 Use `update` when a drive was flashed or replaced in place. Use `write --force` when the order of the devices was changed on purpose. Both keep the record they replace as `<file>.previous`.
 
@@ -63,8 +63,8 @@ Use `update` when a drive was flashed or replaced in place. Use `write --force` 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | The bus equals the record, the record was written, or it needs no change. |
-| 1 | The bus differs from the record, or no device answers. |
-| 2 | The bus cannot be checked: no record, a record that cannot be read, no such interface, no rights, the bus in use, or wrong usage. |
+| 1 | For `write` and `validate`: the bus differs from the record, or no device answers. |
+| 2 | The bus cannot be checked: no record, a record that cannot be read, no such interface, no rights, the bus in use, or wrong usage. Also an `update` that refuses, and a `write` over an existing record without `--force`. |
 
 A record looks like this:
 
@@ -89,7 +89,7 @@ devices:
     revision: 0x00000001
 ```
 
-Both tools open a raw socket, so they need root or `CAP_NET_RAW`. Neither runs on a bus that a master is using, because a scan is a second master. Run by hand, that is exit code 2. With `--pass-when-in-use`, `validate` says that it did not check and exits with 0.
+Both tools open a raw socket, so they need root or `CAP_NET_RAW`. Neither runs on a bus that a master is using, because a scan is a second master. Without `--pass-when-in-use`, a bus in use is exit code 2. With `--pass-when-in-use`, `validate` says that it did not check and exits with 0.
 
 `ecat_ports` asks every device on a bus for the state of its ports. Run it when a scan finds no device or when a cable is in doubt.
 
