@@ -75,7 +75,7 @@ add_library(bus_record_parts STATIC
 )
 target_compile_features(bus_record_parts PUBLIC cxx_std_20)
 target_include_directories(bus_record_parts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(bus_record_parts PUBLIC yaml-cpp)
+target_link_libraries(bus_record_parts PUBLIC yaml-cpp::yaml-cpp)
 target_compile_options(bus_record_parts PRIVATE
   -Wall
   -Wextra
