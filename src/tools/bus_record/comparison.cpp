@@ -68,6 +68,26 @@ const Device* with_serial(const std::vector<Device>& devices, const std::string&
   return nullptr;
 }
 
+// The lowest position that recorded the serial and no longer gives it, unless the serial is recorded at the given
+// device; null when the serial has not moved.
+const Device* left_serial(const std::vector<Device>& recorded, const std::vector<Device>& found, const Device& at,
+                          const std::string& serial)
+{
+  if (at.drive && at.drive->serial == serial) {
+    return nullptr;
+  }
+  for (const auto& device : recorded) {
+    if (!device.drive || device.drive->serial != serial) {
+      continue;
+    }
+    const Device* now = at_position(found, device.position);
+    if (now == nullptr || !now->drive || now->drive->serial != serial) {
+      return &device;
+    }
+  }
+  return nullptr;
+}
+
 std::string label_of(const Labels& labels, std::uint16_t position)
 {
   const auto label = labels.find(position);
@@ -190,10 +210,10 @@ auto update_of(const BusRecord& record, const std::vector<Device>& found) -> Upd
     if (recorded.drive && !now->drive) {
       update.refusals.push_back(where + ": serial not readable, recorded " + recorded.drive->serial);
     } else if (now->drive) {
-      const Device* elsewhere = with_serial(record.devices, now->drive->serial);
-      if (elsewhere != nullptr && elsewhere->position != recorded.position) {
+      const Device* left = left_serial(record.devices, found, recorded, now->drive->serial);
+      if (left != nullptr) {
         update.refusals.push_back(where + ": serial " + now->drive->serial + " is recorded at position " +
-                                  std::to_string(elsewhere->position) + ", the drives have moved");
+                                  std::to_string(left->position) + ", the drives have moved");
       }
     }
   }

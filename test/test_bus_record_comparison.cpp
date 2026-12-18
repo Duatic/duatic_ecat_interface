@@ -236,3 +236,22 @@ TEST(UpdateOf, RefusesADriveMovedIntoAPositionWithoutASerial)
   EXPECT_EQ(u.refusals, (Lines{ "position 2: serial A is recorded at position 1, the drives have moved" }));
   EXPECT_TRUE(u.changes.empty());
 }
+
+TEST(UpdateOf, TakesAnUnchangedBusWhoseDrivesShareASerial)
+{
+  const BusRecord recorded{ 1, "ecat0", "2026-12-18T10:02:11Z", { drive_at(1, "S"), drive_at(2, "S") } };
+  const auto u = update_of(recorded, recorded.devices);
+  EXPECT_TRUE(u.refusals.empty());
+  EXPECT_TRUE(u.changes.empty());
+}
+
+TEST(UpdateOf, TakesANewSerialThatAnotherDriveStillHas)
+{
+  const BusRecord recorded{
+    1, "ecat0", "2026-12-18T10:02:11Z", { drive_at(1, "A"), Device{ 2, "DuaDrive", 0xabcd, 0x1234, 1, std::nullopt } }
+  };
+  const std::vector<Device> now{ drive_at(1, "A"), drive_at(2, "A") };
+  const auto u = update_of(recorded, now);
+  EXPECT_TRUE(u.refusals.empty());
+  EXPECT_EQ(u.changes, (Lines{ "position 2: a serial A, none was recorded" }));
+}
