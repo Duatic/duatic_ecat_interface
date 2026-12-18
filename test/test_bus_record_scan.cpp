@@ -34,6 +34,7 @@
 
 #include <sstream>
 #include <string>
+#include <string_view>
 
 #include "duatic_ecat_interface/internal/tools/bus_record/bus_scan.hpp"
 

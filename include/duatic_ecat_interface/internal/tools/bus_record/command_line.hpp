@@ -50,8 +50,11 @@ namespace duatic::ecat_interface::internal::bus_record
 /** @brief What the tool does with a bus. */
 enum class Verb : std::uint8_t
 {
+  /** @brief Scan the bus and write its record. */
   Write,
+  /** @brief Compare the bus with its record. */
   Validate,
+  /** @brief Bring the record in line with the bus. */
   Update
 };
 

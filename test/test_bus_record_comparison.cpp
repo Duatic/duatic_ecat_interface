@@ -79,25 +79,12 @@ TEST(Comparison, ReadsASwapAsASwap)
   swapped[0].drive->serial = "B";
   swapped[1].drive->serial = "A";
   const Labels labels{ { 1, "arm/shoulder" }, { 2, "arm/elbow" } };
-  EXPECT_EQ(compare(record(), swapped, labels).differences,
-            (Lines{ "position 1 (arm/shoulder): serial B, recorded A. B is recorded at position 2 (arm/elbow)", "positi"
-                                                                                                                "on 2 "
-                                                                                                                "(arm/"
-                                                                                                                "elbow)"
-                                                                                                                ": "
-                                                                                                                "serial"
-                                                                                                                " A, "
-                                                                                                                "record"
-                                                                                                                "ed B. "
-                                                                                                                "A is "
-                                                                                                                "record"
-                                                                                                                "ed at "
-                                                                                                                "positi"
-                                                                                                                "on 1 "
-                                                                                                                "(arm/"
-                                                                                                                "should"
-                                                                                                                "er"
-                                                                                                                ")" }));
+  // clang-format off
+  EXPECT_EQ(compare(record(), swapped, labels).differences, (Lines{
+      "position 1 (arm/shoulder): serial B, recorded A. B is recorded at position 2 (arm/elbow)",
+      "position 2 (arm/elbow): serial A, recorded B. A is recorded at position 1 (arm/shoulder)",
+  }));
+  // clang-format on
 }
 
 TEST(Comparison, CountsOneDeviceThatAnswersInTheSingular)
@@ -119,8 +106,10 @@ TEST(Comparison, PassesAFlashedDriveAndSaysWhatChanged)
   flashed.revision = 2;
   const auto c = compare(record(), found_with(flashed), {});
   EXPECT_TRUE(c.differences.empty());
-  EXPECT_EQ(c.warnings, (Lines{ "position 2: name Other, recorded DuaDrive", "position 2: revision 0x00000002, "
-                                                                             "recorded 0x00000001" }));
+  EXPECT_EQ(c.warnings, (Lines{
+                            "position 2: name Other, recorded DuaDrive",
+                            "position 2: revision 0x00000002, recorded 0x00000001",
+                        }));
 }
 
 TEST(Comparison, WarnsOfAnotherProductOfADriveWithTheSameSerial)
@@ -129,8 +118,11 @@ TEST(Comparison, WarnsOfAnotherProductOfADriveWithTheSameSerial)
   other.product_code = 0x4321;
   const auto c = compare(record(), found_with(other), {});
   EXPECT_TRUE(c.differences.empty());
-  EXPECT_EQ(c.warnings, (Lines{ "position 2: vendor 0x0000abcd product 0x00004321, recorded vendor 0x0000abcd "
-                                "product 0x00001234" }));
+  // clang-format off
+  EXPECT_EQ(c.warnings, (Lines{
+      "position 2: vendor 0x0000abcd product 0x00004321, recorded vendor 0x0000abcd product 0x00001234",
+  }));
+  // clang-format on
 }
 
 TEST(Comparison, PutsTheLabelInAWarning)
@@ -145,8 +137,11 @@ TEST(Comparison, NamesAnotherProductWhereNoSerialIs)
 {
   Device other{ 4, "Junction", 0xabcd, 0x9999, 1, std::nullopt };
   const auto c = compare(record(), found_with(other), {});
-  EXPECT_EQ(c.differences, (Lines{ "position 4: vendor 0x0000abcd product 0x00009999, recorded vendor 0x0000abcd "
-                                   "product 0x00005678" }));
+  // clang-format off
+  EXPECT_EQ(c.differences, (Lines{
+      "position 4: vendor 0x0000abcd product 0x00009999, recorded vendor 0x0000abcd product 0x00005678",
+  }));
+  // clang-format on
   EXPECT_TRUE(c.warnings.empty());
 }
 
@@ -161,10 +156,14 @@ TEST(Comparison, SaysWhenASerialCannotBeRead)
 
 TEST(Comparison, HoldsALabelToARecordedDrive)
 {
-  EXPECT_EQ(compare(record(), record().devices, { { 5, "x" } }).differences, (Lines{ "position 5 (x): no such "
-                                                                                     "device" }));
-  EXPECT_EQ(compare(record(), record().devices, { { 4, "x" } }).differences, (Lines{ "position 4 (x): not recorded as "
-                                                                                     "a drive" }));
+  // clang-format off
+  EXPECT_EQ(compare(record(), record().devices, { { 5, "x" } }).differences, (Lines{
+      "position 5 (x): no such device",
+  }));
+  EXPECT_EQ(compare(record(), record().devices, { { 4, "x" } }).differences, (Lines{
+      "position 4 (x): not recorded as a drive",
+  }));
+  // clang-format on
 }
 
 TEST(Comparison, GivesNoWarningBesideALabelDifference)
@@ -187,8 +186,11 @@ TEST(Comparison, GivesNoSerialWarningBesideAnotherProduct)
 {
   Device other{ 4, "Junction", 0xabcd, 0x9999, 1, DriveIdentity{ "T", "M", "Q" } };
   const auto c = compare(record(), found_with(other), {});
-  EXPECT_EQ(c.differences, (Lines{ "position 4: vendor 0x0000abcd product 0x00009999, recorded vendor 0x0000abcd "
-                                   "product 0x00005678" }));
+  // clang-format off
+  EXPECT_EQ(c.differences, (Lines{
+      "position 4: vendor 0x0000abcd product 0x00009999, recorded vendor 0x0000abcd product 0x00005678",
+  }));
+  // clang-format on
   EXPECT_TRUE(c.warnings.empty());
 }
 
@@ -235,9 +237,12 @@ TEST(UpdateOf, TakesWhatAFlashChanged)
   flashed.name = "Other";
   const auto u = update_of(record(), found_with(flashed));
   EXPECT_TRUE(u.refusals.empty());
-  EXPECT_EQ(u.changes, (Lines{ "position 2: vendor 0x0000abcd product 0x00004321 replaces vendor 0x0000abcd product "
-                               "0x00001234",
-                               "position 2: name Other replaces DuaDrive" }));
+  // clang-format off
+  EXPECT_EQ(u.changes, (Lines{
+      "position 2: vendor 0x0000abcd product 0x00004321 replaces vendor 0x0000abcd product 0x00001234",
+      "position 2: name Other replaces DuaDrive",
+  }));
+  // clang-format on
   EXPECT_EQ(u.record.devices[1].product_code, 0x4321u);
 }
 
@@ -255,13 +260,10 @@ TEST(UpdateOf, RefusesMovedDrives)
   swapped[0].drive->serial = "B";
   swapped[1].drive->serial = "A";
   const auto u = update_of(record(), swapped);
-  EXPECT_EQ(u.refusals, (Lines{ "position 1: serial B is recorded at position 2, the drives have moved", "position 2: "
-                                                                                                         "serial A is "
-                                                                                                         "recorded at "
-                                                                                                         "position 1, "
-                                                                                                         "the drives "
-                                                                                                         "have "
-                                                                                                         "moved" }));
+  EXPECT_EQ(u.refusals, (Lines{
+                            "position 1: serial B is recorded at position 2, the drives have moved",
+                            "position 2: serial A is recorded at position 1, the drives have moved",
+                        }));
   EXPECT_TRUE(u.changes.empty());
 }
 

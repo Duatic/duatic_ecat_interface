@@ -44,8 +44,11 @@ namespace duatic::ecat_interface::internal::bus_record
 /** @brief Identity a drive reported about itself. */
 struct DriveIdentity
 {
+  /** @brief Type the drive reports, from its type object. */
   std::string type;
+  /** @brief Model the drive reports, from its device name object. */
   std::string model;
+  /** @brief Serial number; never empty in a record. */
   std::string serial;
 };
 
@@ -54,9 +57,13 @@ struct Device
 {
   /** @brief Position on the bus, counted from 1. */
   std::uint16_t position{};
+  /** @brief Name the device reports; empty when it holds bytes that do not print. */
   std::string name;
+  /** @brief EtherCAT vendor id from the device's identity object. */
   std::uint32_t vendor_id{};
+  /** @brief Product code from the device's identity object. */
   std::uint32_t product_code{};
+  /** @brief Revision number from the device's identity object. */
   std::uint32_t revision{};
   /** @brief Set for a device that gave a serial. */
   std::optional<DriveIdentity> drive;
@@ -68,11 +75,13 @@ inline constexpr int record_format = 1;
 /** @brief Which device sits at which position of a bus. */
 struct BusRecord
 {
+  /** @brief Version of the file layout, see record_format. */
   int format{ record_format };
   /** @brief Name of the network interface the bus hangs on. */
   std::string bus;
   /** @brief UTC time the record was written, as ISO 8601. */
   std::string written;
+  /** @brief Devices at positions 1 to N, in that order. */
   std::vector<Device> devices;
 };
 

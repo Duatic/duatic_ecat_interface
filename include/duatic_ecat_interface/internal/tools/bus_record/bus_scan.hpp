@@ -94,7 +94,8 @@ struct ObjectAddress
   std::uint8_t sub_index;
 };
 
-/** @brief The object that holds the serial of a drive; the objects of Duatic's drives. */
+// The three objects below are those of Duatic's drives.
+/** @brief The object that holds the serial of a drive. */
 inline constexpr ObjectAddress serial_object{ 0x7072, 0 };
 /** @brief The object that holds the type of a drive. */
 inline constexpr ObjectAddress type_object{ 0x7077, 1 };
