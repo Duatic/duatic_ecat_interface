@@ -194,8 +194,7 @@ int write_bus(const Command& command, const Environment& environment, const std:
 
   const auto drives = static_cast<std::size_t>(
       std::count_if(found.begin(), found.end(), [](const Device& device) { return device.drive.has_value(); }));
-  line(out, bus + ": " + std::to_string(found.size()) + " devices, " + std::to_string(drives) + " drives, written to " +
-                file.string());
+  line(out, bus + ": " + noun(found.size(), "device") + ", " + noun(drives, "drive") + ", written to " + file.string());
 
   std::vector<std::pair<std::string, std::vector<std::uint16_t>>> by_serial;
   for (const auto& device : found) {

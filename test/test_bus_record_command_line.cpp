@@ -472,7 +472,7 @@ TEST_F(BusRecordRun, WritesTheRecordOfTheBus)
 {
   const auto result = run_with(command(Verb::Write), environment_for({ drive_at(1, "A"), junction_at(2) }));
   EXPECT_EQ(result.code, 0);
-  EXPECT_EQ(result.out, "ecat0: 2 devices, 1 drives, written to " + file_.string() +
+  EXPECT_EQ(result.out, "ecat0: 2 devices, 1 drive, written to " + file_.string() +
                             "\nposition 2: no serial, compared by vendor and product only\n");
   EXPECT_EQ(result.err, "");
   const BusRecord written = read_record(file_);
@@ -489,6 +489,25 @@ TEST_F(BusRecordRun, WritesWithoutAnyNoteWhenAllDrivesHaveOneSerial)
   const auto result = run_with(command(Verb::Write), environment_for({ drive_at(1, "A"), drive_at(2, "B") }));
   EXPECT_EQ(result.code, 0);
   EXPECT_EQ(result.out, "ecat0: 2 devices, 2 drives, written to " + file_.string() + "\n");
+}
+
+TEST_F(BusRecordRun, CountsOneDeviceInTheSingular)
+{
+  const auto result = run_with(command(Verb::Write), environment_for({ junction_at(1) }));
+  EXPECT_EQ(result.code, 0);
+  EXPECT_EQ(result.out, "ecat0: 1 device, 0 drives, written to " + file_.string() +
+                            "\nposition 1: no serial, compared by vendor and product only\n");
+}
+
+TEST_F(BusRecordRun, CountsSeveralDevicesWithOneDrive)
+{
+  std::vector<Device> found{ drive_at(1, "A") };
+  for (std::uint16_t position = 2; position <= 24; ++position) {
+    found.push_back(junction_at(position));
+  }
+  const auto result = run_with(command(Verb::Write), environment_for(found));
+  EXPECT_EQ(result.code, 0);
+  EXPECT_EQ(result.out.rfind("ecat0: 24 devices, 1 drive, written to " + file_.string() + "\n", 0), 0U);
 }
 
 TEST_F(BusRecordRun, NotesTwoDrivesWithOneSerial)
@@ -528,7 +547,7 @@ TEST_F(BusRecordRun, ReplacesARecordWithForce)
   forcing.force = true;
   const auto result = run_with(forcing, environment_for({ drive_at(1, "X") }));
   EXPECT_EQ(result.code, 0);
-  EXPECT_EQ(result.out, "ecat0: 1 devices, 1 drives, written to " + file_.string() + "\n");
+  EXPECT_EQ(result.out, "ecat0: 1 device, 1 drive, written to " + file_.string() + "\n");
   EXPECT_EQ(read_record(file_).devices.at(0).drive->serial, "X");
   EXPECT_TRUE(std::filesystem::exists(file_.string() + ".previous"));
 }
