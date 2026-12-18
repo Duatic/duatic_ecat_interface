@@ -894,9 +894,9 @@ public:
         std::memcpy(input_image_.data(), input_domain_data_, input_domain_size_);
       }
       if (!cycle.valid) {
-        logging::warning(logger_) << "EtherLab master " << params_.etherlab_master_index
-                                  << " Working counter mismatch (pdo): " << working_counter
-                                  << " expected wkc: " << expected_working_counter_;
+        logging::warning(low_wkc_throttle_, now, logger_,
+                         "EtherLab master {} Working counter mismatch (pdo): {} expected wkc: {}",
+                         params_.etherlab_master_index, working_counter, expected_working_counter_);
       }
 
       // Run DC clock pi controller to calculate a correction factor which then can be used by executor to shift the
@@ -928,7 +928,7 @@ public:
         ecrt_domain_queue(domain);
       }
       if (ecrt_master_send(master_) < 0) {
-        logging::error(logger_) << "Failed to send process data";
+        logging::error(send_failure_throttle_, now, logger_, "Failed to send process data");
       }
       last_exchange_ns_.store(to_nanoseconds(now));
     }
@@ -1013,6 +1013,10 @@ private:
   // Offset of the application time to the steady clock
   std::optional<int64_t> app_time_offset_ns_{};
   uint64_t last_application_time_{ 0 };
+
+  // Link-loss log lines of the RT thread: at most one per second each (RT thread only, no lock needed)
+  logging::LogThrottle send_failure_throttle_{ std::chrono::seconds{ 1 } };
+  logging::LogThrottle low_wkc_throttle_{ std::chrono::seconds{ 1 } };
 
   // Diagnostics
   // Counted by the RT thread (pdo_diagnostics), lock free; diagnostics() copies them into the snapshot
