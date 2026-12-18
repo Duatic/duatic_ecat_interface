@@ -73,9 +73,9 @@ protected:
   }
 
   // Runs one cycle with the given working counter, the frame carries `input` for every device
-  void cycle(const int wkc, const uint8_t input)
+  void cycle(const int wkc, const uint8_t input, const bool inputs_valid = true)
   {
-    fake_->queue_cycle(FakeBackend::Cycle{ .working_counter = wkc, .input = input });
+    fake_->queue_cycle(FakeBackend::Cycle{ .working_counter = wkc, .input = input, .inputs_valid = inputs_valid });
     bus_->update_rt();
   }
 
@@ -190,4 +190,18 @@ TEST_F(ProcessData, WhileActivatingInputsArePassedOnAndDoNotFault)
   make_operational();
   cycle(expected_wkc - 1, 0x55);
   EXPECT_EQ(input(), 0x44);
+}
+
+// Inputs that did not arrive, as before the first frame returns, never reach the devices
+TEST_F(ProcessData, WhileActivatingIncompleteInputsDoNotReachTheDevices)
+{
+  const auto before = device_->get_last_tx_pdo_read_time();
+  cycle(0, 0x44, false);
+  EXPECT_EQ(input(), 0x00);
+  EXPECT_EQ(device_->get_last_tx_pdo_read_time(), before);
+  EXPECT_FALSE(bus_status().process_data_fault);
+
+  cycle(expected_wkc - 1, 0x55, true);
+  EXPECT_EQ(input(), 0x55);
+  EXPECT_GT(device_->get_last_tx_pdo_read_time(), before);
 }

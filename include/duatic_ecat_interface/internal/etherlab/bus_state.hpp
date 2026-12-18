@@ -156,6 +156,17 @@ constexpr bool domain_valid(const std::size_t domain_size, const WorkingCounterS
   return domain_size == 0 || state == WorkingCounterState::Complete;
 }
 
+// Every device delivered its inputs. A domain shared with the outputs stays incomplete until every device is
+// Operational, there only a returned frame shows
+constexpr bool inputs_complete(const std::size_t input_domain_size, const WorkingCounterState state,
+                               const bool shared_domain)
+{
+  if (!shared_domain) {
+    return domain_valid(input_domain_size, state);
+  }
+  return input_domain_size == 0 || state != WorkingCounterState::Zero;
+}
+
 // Sync manager control register (ETG.1000.4 Table 58): bits 0-1 operation mode, bit 2 direction
 constexpr bool is_process_data_sync_manager(const uint8_t control_register)
 {

@@ -55,6 +55,8 @@ public:
   {
     int working_counter{ 0 };
     uint8_t input{ 0 };
+    // Every device delivered its inputs, whatever the working counter
+    bool inputs_valid{ true };
   };
 
   static constexpr std::size_t device_count = 2;
@@ -137,7 +139,7 @@ public:
     ++exchanged_cycles_;
     inputs_.assign(device_count, cycle.input);
     return internal::ProcessDataCycle{ .valid = cycle.working_counter == expected_working_counter,
-                                       .inputs_valid = true };
+                                       .inputs_valid = cycle.inputs_valid };
   }
 
   // All devices reach Operational with the first service update

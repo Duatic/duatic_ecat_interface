@@ -55,7 +55,7 @@ struct ProcessDataCycle
 {
   // The inputs are complete and this cycle's, only then they reach the devices of an operational bus
   bool valid{ false };
-  // The inputs of this cycle arrived, only then they reach the devices of an activating bus
+  // Every device delivered its inputs, whatever the outputs; only then they reach the devices of an activating bus
   bool inputs_valid{ false };
   // Correction of the update rate while DC sync is active
   std::optional<std::chrono::nanoseconds> dc_correction{};

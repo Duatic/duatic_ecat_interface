@@ -106,6 +106,20 @@ TEST(EtherlabDomain, OnlyACompleteWorkingCounterIsValid)
   EXPECT_TRUE(domain_valid(0, WorkingCounterState::Zero));
 }
 
+TEST(EtherlabDomain, InputsNeedEveryDeviceOfTheInputDomain)
+{
+  // A separate input domain (LRD) counts only inputs
+  EXPECT_TRUE(inputs_complete(16, WorkingCounterState::Complete, false));
+  EXPECT_FALSE(inputs_complete(16, WorkingCounterState::Incomplete, false));
+  EXPECT_FALSE(inputs_complete(16, WorkingCounterState::Zero, false));
+  // A shared domain (LRW) is incomplete while devices are in SafeOp, only a missing frame is told apart
+  EXPECT_TRUE(inputs_complete(16, WorkingCounterState::Incomplete, true));
+  EXPECT_FALSE(inputs_complete(16, WorkingCounterState::Zero, true));
+  // Without inputs there is nothing to wait for
+  EXPECT_TRUE(inputs_complete(0, WorkingCounterState::Zero, false));
+  EXPECT_TRUE(inputs_complete(0, WorkingCounterState::Zero, true));
+}
+
 TEST(EtherlabSyncManager, ControlRegisterSelectsProcessDataAndDirection)
 {
   // Mailbox out (0x26), mailbox in (0x22), outputs (0x64), inputs (0x20)

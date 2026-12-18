@@ -1260,6 +1260,7 @@ public:
       wkc = ecx_receive_processdata(&context_.context, pdo_receive_timeout_us_);
       // EC_NOFRAME is -1: no frame arrived at all (WKC 0 means frames arrived but no slave answered)
       // Devices keep their last inputs and their old tx_pdo_last_read_time_ if no frame arrived
+      // activate() awaits SafeOp, from where every device delivers its inputs
       cycle.inputs_valid = (wkc != EC_NOFRAME);
 
       expected_wkc = context_.context.grouplist[0].outputsWKC * 2 + context_.context.grouplist[0].inputsWKC;

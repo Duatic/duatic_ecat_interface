@@ -863,7 +863,6 @@ public:
       // Fetch the frames of the last cycle; the master matches them by datagram index, a late frame never counts
       ecrt_master_receive(master_);
       cycle.valid = true;
-      cycle.inputs_valid = true;
       for (auto* domain : domains_) {
         ecrt_domain_process(domain);
         ec_domain_state_t state{};
@@ -871,6 +870,9 @@ public:
         working_counter += state.working_counter;
         const auto wc_state = static_cast<WorkingCounterState>(state.wc_state);
         const auto size = domain == output_domain_ ? output_domain_size_ : input_domain_size_;
+        if (domain == input_domain_) {
+          cycle.inputs_valid = inputs_complete(input_domain_size_, wc_state, input_domain_ == output_domain_);
+        }
         if (!domain_valid(size, wc_state)) {
           cycle.valid = false;
           frame_lost = frame_lost || wc_state == WorkingCounterState::Zero;
