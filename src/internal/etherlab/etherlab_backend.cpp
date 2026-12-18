@@ -452,6 +452,11 @@ public:
 
   void shutdown() override
   {
+    shutdown(false);
+  }
+
+  void shutdown(const bool keep_devices)
+  {
     // Bus is already shutdown - not need to do anything
     if (get_bus_state() == BusState::Shutdown) {
       return;
@@ -502,8 +507,13 @@ public:
     for (auto& device : devices_) {
       notify_post_shutdown(*device);
     }
+    // The RT thread may still be iterating devices_ when the service thread shuts the bus down. It stops by
+    // itself (update_rt() throws once the state is no longer Activated/Operational); the vector is destroyed with
+    // the bus.
     // must be run after calling on post shutdown
-    devices_.clear();
+    if (!keep_devices) {
+      devices_.clear();
+    }
   }
 
   /**
@@ -1641,7 +1651,8 @@ private:
       if (params_.timeout_transition_operational > std::chrono::milliseconds{ 0 } &&
           (HighPrecisionClock::now() - activation_start_tp_.value()) > params_.timeout_transition_operational) {
         logging::fatal(logger_) << "Failed to put all devices into state 'Operational' within time. Aborting";
-        shutdown();
+        // keep devices_: the RT thread may still use it
+        shutdown(true);
         throw BackendError("Could not bring all devices into state 'Operational' within the given timeframe",
                            Backend::Etherlab);
       }
