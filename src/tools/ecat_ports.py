@@ -55,8 +55,11 @@ def describe_ports(status: int, control: int | None) -> list[str]:
 
 
 def ethercat_socket_open(packet_sockets: str, interface_index: int) -> bool:
-    """Tell whether /proc/net/packet lists an EtherCAT socket on the interface or on any."""
-    for line in packet_sockets.splitlines()[1:]:
+    """Tell whether /proc/net/packet lists an EtherCAT socket on the interface or on any; ValueError without a header."""
+    lines = packet_sockets.splitlines()
+    if not lines:
+        raise ValueError("no header line")
+    for line in lines[1:]:
         fields = line.split()
         try:
             protocol = int(fields[3], 16)
@@ -68,7 +71,7 @@ def ethercat_socket_open(packet_sockets: str, interface_index: int) -> bool:
     return False
 
 
-def open_exchange(sock: socket.socket):
+def make_datagram_round_trip(sock: socket.socket):
     """Give a function that sends one datagram and returns (data, working counter, circulating)."""
     index = 0
 
@@ -104,7 +107,7 @@ def refuse(message: str) -> int:
 
 def survey(sock: socket.socket, iface: str) -> None:
     """Print the port state of every device on the bus."""
-    txrx = open_exchange(sock)
+    txrx = make_datagram_round_trip(sock)
     _, count, circ = txrx(BRD, 0, 0x0000, 2)
     answer = "1 device answers" if count == 1 else f"{count} devices answer"
     print(f"{iface}: {answer}, circulating bit {'SET' if circ else 'clear'}")
@@ -114,17 +117,21 @@ def survey(sock: socket.socket, iface: str) -> None:
         typ, wkc, _ = txrx(APRD, adp, 0x0000, 1)
         st, wkc_st, _ = txrx(APRD, adp, 0x0110, 2)
         ctl, wkc_ctl, _ = txrx(APRD, adp, 0x0100, 4)
-        if not wkc_st or typ is None:
+        if not wkc_st:
             print(f"{pos:3d}  no reply")
             continue
         status = struct.unpack("<H", st)[0]
         control = struct.unpack("<I", ctl)[0] if wkc_ctl else None
+        device_type = f"0x{typ[0]:02x}" if wkc else "?"
         flag = "   <-- port 0 closed" if status >> 8 & 1 else ""
-        print(f"{pos:3d}  0x{typ[0]:02x}  " + "  ".join(describe_ports(status, control)) + flag)
+        print(f"{pos:3d}  {device_type:<4}  " + "  ".join(describe_ports(status, control)) + flag)
 
 
 def main() -> int:
     """Check the interface, open the raw socket and run the survey."""
+    if len(sys.argv) == 2 and sys.argv[1] in ("-h", "--help"):
+        print("usage: ecat_ports <interface>")
+        return 0
     if len(sys.argv) != 2:
         print("usage: ecat_ports <interface>", file=sys.stderr)
         return 2
@@ -138,16 +145,25 @@ def main() -> int:
             packet_sockets = table.read()
     except OSError:
         return refuse(f"{iface}: /proc/net/packet cannot be read")
-    if ethercat_socket_open(packet_sockets, index):
+    try:
+        in_use = ethercat_socket_open(packet_sockets, index)
+    except ValueError:
+        return refuse(f"{iface}: /proc/net/packet cannot be read")
+    if in_use:
         return refuse(f"{iface}: in use by another EtherCAT master")
     try:
         sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ETHERCAT_PROTOCOL))
     except PermissionError:
         return refuse(f"{iface}: cannot open a raw socket, run as root or with CAP_NET_RAW")
-    with sock:
-        sock.bind((iface, 0))
-        sock.settimeout(0.05)
-        survey(sock, iface)
+    except OSError as error:
+        return refuse(f"{iface}: {error.strerror or error}")
+    try:
+        with sock:
+            sock.bind((iface, 0))
+            sock.settimeout(0.05)
+            survey(sock, iface)
+    except OSError as error:
+        return refuse(f"{iface}: {error.strerror or error}")
     return 0
 
 

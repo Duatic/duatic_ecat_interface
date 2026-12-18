@@ -22,6 +22,7 @@
   <!--Tooling dependencies-->
   <depend>libcxxopts-dev</depend>
   <depend>yaml-cpp</depend>
+  <exec_depend>python3</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>
