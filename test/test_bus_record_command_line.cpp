@@ -329,8 +329,9 @@ TEST_F(BusRecordRun, ValidateEqualWithOneWarning)
   write_record(file_, record_of("ecat0"));
   const auto result = run_with(command(Verb::Validate), environment_for({ drive_at(1, "A", 2), drive_at(2, "B") }));
   EXPECT_EQ(result.code, 0);
-  EXPECT_EQ(result.out, "ecat0: matches " + file_.string() + ", with 1 warning\nbus_record update --bus ecat0 --record " +
-                            file_.string() + " brings the record up to date\n");
+  EXPECT_EQ(result.out, "ecat0: matches " + file_.string() +
+                            ", with 1 warning\nbus_record update --bus ecat0 --record " + file_.string() +
+                            " brings the record up to date\n");
   EXPECT_EQ(result.err, "warning: position 1: revision 0x00000002, recorded 0x00000001\n");
 }
 
@@ -352,8 +353,9 @@ TEST_F(BusRecordRun, ValidateEqualWithTwoWarnings)
   write_record(file_, record_of("ecat0"));
   const auto result = run_with(command(Verb::Validate), environment_for({ drive_at(1, "A", 2), drive_at(2, "B", 3) }));
   EXPECT_EQ(result.code, 0);
-  EXPECT_EQ(result.out, "ecat0: matches " + file_.string() + ", with 2 warnings\nbus_record update --bus ecat0 --record " +
-                            file_.string() + " brings the record up to date\n");
+  EXPECT_EQ(result.out, "ecat0: matches " + file_.string() +
+                            ", with 2 warnings\nbus_record update --bus ecat0 --record " + file_.string() +
+                            " brings the record up to date\n");
   EXPECT_EQ(result.err, "warning: position 1: revision 0x00000002, recorded 0x00000001\n"
                         "warning: position 2: revision 0x00000003, recorded 0x00000001\n");
 }
@@ -689,13 +691,14 @@ TEST_F(BusRecordRun, TakesAFlashedDriveFromValidateToUpdate)
   flashed.name = "Other";
   flashed.product_code = 0x4321;
   const auto environment = environment_for({ drive_at(1, "A"), flashed });
-  const std::string product_line =
-      "position 2: vendor 0x0000abcd product 0x00004321, recorded vendor 0x0000abcd product 0x00001234\n";
+  const std::string product_line = "position 2: vendor 0x0000abcd product 0x00004321, recorded vendor 0x0000abcd "
+                                   "product 0x00001234\n";
 
   const auto validated = run_with(command(Verb::Validate), environment);
   EXPECT_EQ(validated.code, 0);
-  EXPECT_EQ(validated.out, "ecat0: matches " + file_.string() + ", with 2 warnings\nbus_record update --bus ecat0 --record " +
-                               file_.string() + " brings the record up to date\n");
+  EXPECT_EQ(validated.out, "ecat0: matches " + file_.string() +
+                               ", with 2 warnings\nbus_record update --bus ecat0 --record " + file_.string() +
+                               " brings the record up to date\n");
   EXPECT_EQ(validated.err, "warning: " + product_line + "warning: position 2: name Other, recorded DuaDrive\n");
 
   const auto updated = run_with(command(Verb::Update), environment);
