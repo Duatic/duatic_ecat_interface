@@ -17,6 +17,8 @@ endforeach()
 
 
 add_library(duatic_ecat_interface
+  src/ethercat_bus.cpp
+  src/backend_factory.cpp
   src/internal/soem/soem_backend.cpp
   src/internal/soem/foe.cpp
   src/internal/soem/esc_registers.cpp

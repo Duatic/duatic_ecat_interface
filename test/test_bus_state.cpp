@@ -215,3 +215,12 @@ TEST(PdoReceiveTimeout, ConfiguredValueWins)
   params.pdo_receive_timeout = std::chrono::microseconds{ 300 };
   EXPECT_EQ(effective_pdo_receive_timeout(params), std::chrono::microseconds{ 300 });
 }
+
+// The backend independent table decodes every code like SOEM
+TEST(ALStatusCode, DecodesLikeSoem)
+{
+  for (uint32_t code = 0; code <= 0xFFFF; ++code) {
+    const auto al_status_code = static_cast<ALStatusCode>(code);
+    EXPECT_EQ(al_status_code_to_string(al_status_code), ec_ALstatuscode2string(al_status_code)) << code;
+  }
+}

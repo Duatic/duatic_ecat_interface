@@ -35,6 +35,7 @@
 #include <algorithm>
 
 #include "duatic_ecat_interface/ethercat_bus.hpp"
+#include "duatic_ecat_interface/internal/bus_state.hpp"
 
 #include <soem_vendor/ethercat.h>  // NOLINT(build/include_order)
 
@@ -43,39 +44,6 @@
 
 namespace duatic::ecat_interface::internal::soem
 {
-
-enum class BusState
-{
-  PreInit,
-  Initialized,
-  Configured,
-  Activated,
-  Operational,
-  ShuttingDown,
-  Shutdown
-};
-
-inline std::ostream& operator<<(std::ostream& os, BusState state)
-{
-  switch (state) {
-    case BusState::PreInit:
-      return os << "PreInit";
-    case BusState::Initialized:
-      return os << "Initialized";
-    case BusState::Configured:
-      return os << "Configured";
-    case BusState::Activated:
-      return os << "Activated";
-    case BusState::Operational:
-      return os << "Operational";
-    case BusState::ShuttingDown:
-      return os << "ShuttingDown";
-    case BusState::Shutdown:
-      return os << "Shutdown";
-  }
-
-  return os << "Unknown";
-}
 
 static constexpr ec_state map_to_soem_device_state(const EthercatDeviceState state)
 {

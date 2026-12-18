@@ -146,6 +146,11 @@ public:
     std::optional<std::chrono::microseconds> pdo_receive_timeout{};
   };
 
+  /**
+   * @brief BackendImpl - implementation of a backend, defined in an internal header that is not installed
+   */
+  class BackendImpl;
+
   explicit EthercatBus(const Parameters& params);
   ~EthercatBus();
 
@@ -407,7 +412,6 @@ public:
 
 private:
   // Pimpl pattern which hides the actual backend implementation
-  class BackendImpl;
   std::unique_ptr<BackendImpl> impl_;
   logging::Logger logger_;
 
