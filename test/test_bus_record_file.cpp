@@ -156,6 +156,22 @@ TEST(BusRecordFile, KeepsTheRecordItReplaces)
   EXPECT_EQ(read_record(file).written, "2026-12-19T08:00:00Z");
 }
 
+TEST(BusRecordFile, LeavesTheRecordInPlaceWhenThePreviousCannotBeKept)
+{
+  const auto file = fresh_directory("bus_record_previous_blocked") / "ecat0.yaml";
+  auto previous = file;
+  previous += ".previous";
+  auto temporary = file;
+  temporary += ".tmp";
+  write_record(file, example_record);
+  std::filesystem::create_directory(previous);
+  BusRecord second = example_record;
+  second.written = "2026-12-19T08:00:00Z";
+  EXPECT_THROW(write_record(file, second), RecordError);
+  EXPECT_EQ(read_record(file).written, "2026-12-18T10:02:11Z");
+  EXPECT_FALSE(std::filesystem::exists(temporary));
+}
+
 TEST(DefaultRecordFile, IsNamedAfterTheInterface)
 {
   EXPECT_EQ(default_record_file("ecat0"), "/srv/duatic/ecat/ecat0.yaml");

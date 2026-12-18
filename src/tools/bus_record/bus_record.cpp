@@ -190,7 +190,8 @@ void write_record(const std::filesystem::path& file, const BusRecord& record)
   }
   std::error_code error;
   if (std::filesystem::exists(file)) {
-    std::filesystem::rename(file, with_suffix(file, ".previous"), error);
+    std::filesystem::copy_file(file, with_suffix(file, ".previous"), std::filesystem::copy_options::overwrite_existing,
+                               error);
   }
   if (!error) {
     std::filesystem::rename(temporary, file, error);
