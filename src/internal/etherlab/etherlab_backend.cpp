@@ -641,9 +641,13 @@ public:
       report_mailbox_event(event);
       logging::error(logger_) << "Device id " << device_id << ": FoE write of \"" << file_name
                               << "\" failed: " << event.description;
-      return FoEWriteResult{ .success = false, .working_counter = 0, .mailbox_diagnostics = event };
+      // IgH reports neither the bytes nor the packet number the device acknowledged before a failure
+      return FoEWriteResult{ .success = false,
+                             .working_counter = foe_working_counter(ret, io.result),
+                             .mailbox_diagnostics = event };
     }
-    return FoEWriteResult{ .success = true, .working_counter = 1 };
+    // The master finished the transfer, so the device acknowledged every byte; IgH does not report the packet number
+    return FoEWriteResult{ .success = true, .working_counter = 1, .bytes_transferred = data.size() };
   }
 
   FoEReadValue foe_read(const DeviceId device_id, const std::string& file_name, std::span<uint8_t> buffer) override
@@ -670,13 +674,17 @@ public:
     const int ret = device_ioctl(EC_IOCTL_SLAVE_FOE_READ, &io);
     drain_emergencies();
 
+    // packet_number stays 0: IgH does not report the packet number of a read
+
     if (ret < 0) {
       const auto event = make_foe_event(device_id, ret, io.result, io.error_code);
       report_mailbox_event(event);
       logging::error(logger_) << "Device id " << device_id << ": FoE read of \"" << file_name
                               << "\" failed: " << event.description;
-      return FoEReadValue(
-          FoEReadResult{ .success = false, .working_counter = 0, .actual_size_read = 0, .mailbox_diagnostics = event });
+      return FoEReadValue(FoEReadResult{ .success = false,
+                                         .working_counter = foe_working_counter(ret, io.result),
+                                         .actual_size_read = 0,
+                                         .mailbox_diagnostics = event });
     }
 
     const auto actual_size = std::min(io.data_size, buffer.size());

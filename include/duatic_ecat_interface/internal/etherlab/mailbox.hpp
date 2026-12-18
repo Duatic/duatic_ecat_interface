@@ -190,6 +190,7 @@ inline MailboxEvent make_foe_event(const DeviceId device_id, const int error, co
       ev.kind = error_code == 0x8001 ? MailboxEventKind::NotFound : MailboxEventKind::Abort;
       ev.code = error_code;
       ev.description = "FoE error reported by device: " + foe_error_code_to_string(error_code);
+      // device_text stays empty: IgH writes the text of the error packet to the kernel log only
       return ev;
     case FoeResult::WorkingCounterError:
     case FoeResult::TimeoutError:
@@ -222,6 +223,40 @@ inline MailboxEvent make_foe_event(const DeviceId device_id, const int error, co
   }
   ev.description += " (master result " + std::to_string(result) + ")";
   return ev;
+}
+
+// Working counter of the last mailbox frame of an FoE transfer, from the negative errno and the master's FoE result:
+// 1 if the device answered, 0 if it did not or the request never reached it
+constexpr int foe_working_counter(const int error, const uint32_t result)
+{
+  // -ENOBUFS: the device delivered a file larger than the read buffer
+  if (error == 0 || error == -ENOBUFS) {
+    return 1;
+  }
+  if (error != -EIO) {
+    return 0;
+  }
+  switch (static_cast<FoeResult>(result)) {
+    case FoeResult::Busy:
+    case FoeResult::Ready:
+    case FoeResult::Idle:
+    case FoeResult::WorkingCounterError:
+    case FoeResult::ReceiveError:
+    case FoeResult::TimeoutError:
+      return 0;
+    case FoeResult::ProtocolError:
+    case FoeResult::NoDataError:
+    case FoeResult::PacketNumberError:
+    case FoeResult::OpcodeError:
+    case FoeResult::SendRxDataError:
+    case FoeResult::RxDataAckError:
+    case FoeResult::AckError:
+    case FoeResult::MailboxFetchError:
+    case FoeResult::ReadNoDataError:
+    case FoeResult::MailboxProtocolError:
+      return 1;
+  }
+  return 0;
 }
 
 // A CoE emergency as the master stores it: error code (little endian), error register, 5 bytes data

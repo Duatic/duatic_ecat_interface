@@ -252,6 +252,23 @@ TEST(EtherlabMailbox, FoeResultsMapToEventKinds)
   EXPECT_EQ(make_foe_event(2, -EINTR, static_cast<uint32_t>(FoeResult::Busy), 0).kind, MailboxEventKind::Unknown);
 }
 
+TEST(EtherlabMailbox, FoeWorkingCounterTellsWhetherTheDeviceAnswered)
+{
+  EXPECT_EQ(foe_working_counter(0, 0), 1);
+  // The device sent a file larger than the buffer
+  EXPECT_EQ(foe_working_counter(-ENOBUFS, 0), 1);
+  // The device answered with an error packet or a broken one
+  EXPECT_EQ(foe_working_counter(-EIO, static_cast<uint32_t>(FoeResult::OpcodeError)), 1);
+  EXPECT_EQ(foe_working_counter(-EIO, static_cast<uint32_t>(FoeResult::PacketNumberError)), 1);
+  EXPECT_EQ(foe_working_counter(-EIO, static_cast<uint32_t>(FoeResult::MailboxProtocolError)), 1);
+  // No answer, or the request never reached the device
+  EXPECT_EQ(foe_working_counter(-EIO, static_cast<uint32_t>(FoeResult::TimeoutError)), 0);
+  EXPECT_EQ(foe_working_counter(-EIO, static_cast<uint32_t>(FoeResult::WorkingCounterError)), 0);
+  EXPECT_EQ(foe_working_counter(-EIO, static_cast<uint32_t>(FoeResult::ReceiveError)), 0);
+  EXPECT_EQ(foe_working_counter(-EIO, static_cast<uint32_t>(FoeResult::Busy)), 0);
+  EXPECT_EQ(foe_working_counter(-EINTR, 0), 0);
+}
+
 TEST(EtherlabMailbox, EmergencyIsDecodedFromTheRingRecord)
 {
   const std::array<uint8_t, 8> message{ 0x10, 0x82, 0x11, 1, 2, 3, 4, 5 };
