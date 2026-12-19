@@ -52,10 +52,10 @@ void handle_list_interfaces()
   }
 }
 
-void handle_scan(const std::string& interface)
+void handle_scan(const EthercatBus::Parameters& params)
 {
-  EthercatBus bus(EthercatBus::Parameters{ .interface = interface });
-  std::cout << "scanning bus: " << interface << " for devices" << std::endl;
+  EthercatBus bus(params);
+  std::cout << "scanning bus: " << params.interface << " (" << params.backend << ") for devices" << std::endl;
 
   const auto device_count = bus.initialize();
   std::cout << "found: " << device_count << " devices on the bus" << std::endl;
@@ -67,9 +67,9 @@ void handle_scan(const std::string& interface)
   }
 }
 
-void handle_sdo(const std::string& interface, const bool read_sdos)
+void handle_sdo(const EthercatBus::Parameters& params, const bool read_sdos)
 {
-  EthercatBus bus(EthercatBus::Parameters{ .interface = interface });
+  EthercatBus bus(params);
 
   const auto device_count = bus.initialize();
   std::cout << "found: " << device_count << " devices on the bus" << std::endl;
@@ -114,6 +114,8 @@ int main(int argc, char** argv)
     options.add_options()
         ("verb", "Actions to perform [scan, list_interfaces, sdo]", cxxopts::value<std::string>())
         ("b,bus", "Ethercat Bus", cxxopts::value<std::string>()->default_value("eth0"))
+        ("backend", "Backend [soem, etherlab]", cxxopts::value<std::string>()->default_value("soem"))
+        ("master-index", "EtherLab master n of /dev/EtherCATn", cxxopts::value<unsigned int>()->default_value("0"))
         ("read", "Actually read SDOs", cxxopts::value<bool>()->default_value("false"))
         ("h,help", "Print usage");
   // clang-format on
@@ -143,15 +145,24 @@ int main(int argc, char** argv)
       handle_list_interfaces();
       return 0;
     }
-    const auto bus = args["bus"].as<std::string>();
+    const auto backend_name = args["backend"].as<std::string>();
+    if (backend_name != "soem" && backend_name != "etherlab") {
+      std::cerr << "Unknown backend: " << backend_name << std::endl;
+      return -1;
+    }
+    const EthercatBus::Parameters params{
+      .backend = backend_name == "etherlab" ? Backend::Etherlab : Backend::SOEM,
+      .interface = args["bus"].as<std::string>(),
+      .etherlab_master_index = args["master-index"].as<unsigned int>(),
+    };
 
     if (verb == "scan") {
-      handle_scan(bus);
+      handle_scan(params);
       return 0;
     }
 
     if (verb == "sdo") {
-      handle_sdo(bus, args["read"].as<bool>());
+      handle_sdo(params, args["read"].as<bool>());
       return 0;
     }
   } catch (const std::exception& ex) {
