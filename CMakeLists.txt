@@ -63,11 +63,51 @@ target_link_libraries(demo duatic_ecat_interface)
 
 # Tooling
 find_package(cxxopts REQUIRED)
+find_package(yaml-cpp REQUIRED)
+# yaml-cpp 0.7 exports the target without a namespace
+if(TARGET yaml-cpp::yaml-cpp)
+  set(BUS_RECORD_YAML_TARGET yaml-cpp::yaml-cpp)
+else()
+  set(BUS_RECORD_YAML_TARGET yaml-cpp)
+endif()
 add_executable(bus_scanner ./src/tools/bus_scanner.cpp)
 target_compile_features(bus_scanner PUBLIC c_std_99 cxx_std_20)
 target_include_directories(bus_scanner PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(bus_scanner duatic_ecat_interface cxxopts::cxxopts)
+add_executable(bus_record ./src/tools/bus_record/main.cpp ./src/tools/bus_record/library_scan.cpp)
+target_compile_features(bus_record PUBLIC c_std_99 cxx_std_20)
+target_include_directories(bus_record PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(bus_record bus_record_parts duatic_ecat_interface cxxopts::cxxopts)
 
+
+add_library(bus_record_parts STATIC
+  src/tools/bus_record/bus_record.cpp
+  src/tools/bus_record/comparison.cpp
+  src/tools/bus_record/bus_scan.cpp
+  src/tools/bus_record/command_line.cpp
+)
+target_compile_features(bus_record_parts PUBLIC cxx_std_20)
+target_include_directories(bus_record_parts PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(bus_record_parts PUBLIC ${BUS_RECORD_YAML_TARGET} cxxopts::cxxopts)
+target_compile_options(bus_record_parts PRIVATE
+  -Wall
+  -Wextra
+  -Wpedantic
+  -Wshadow
+  -Wnon-virtual-dtor
+  -Woverloaded-virtual
+  -Wimplicit-fallthrough
+  -Wduplicated-cond
+  -Wconversion
+  -Wundef
+  -Wformat=2
+  -Wsign-conversion
+  -Wnull-dereference
+  -Werror=return-type
+  -Wuseless-cast
+  -Wswitch-enum
+  -Wlogical-op
+)
 
 
 # Installation
@@ -88,12 +128,19 @@ install(
 )
 
 install(
-  TARGETS bus_scanner
+  TARGETS bus_scanner bus_record
   DESTINATION lib/${PROJECT_NAME}
+)
+
+install(
+  PROGRAMS src/tools/ecat_ports.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME ecat_ports
 )
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
+  find_package(ament_cmake_pytest REQUIRED)
   ament_add_gtest(test_precision_update_rate
     test/test_precision_update_rate.cpp
   )
@@ -111,6 +158,21 @@ if(BUILD_TESTING)
   )
   ament_add_gtest(test_mailbox_event
     test/test_mailbox_event.cpp
+  )
+  ament_add_gtest(test_bus_record_file
+    test/test_bus_record_file.cpp
+  )
+  ament_add_gtest(test_bus_record_comparison
+    test/test_bus_record_comparison.cpp
+  )
+  ament_add_gtest(test_bus_record_scan
+    test/test_bus_record_scan.cpp
+  )
+  ament_add_gtest(test_bus_record_command_line
+    test/test_bus_record_command_line.cpp
+  )
+  ament_add_pytest_test(test_ecat_ports
+    test/test_ecat_ports.py
   )
 
   target_link_libraries(test_precision_update_rate
@@ -130,6 +192,18 @@ if(BUILD_TESTING)
   )
   target_link_libraries(test_mailbox_event
     duatic_ecat_interface
+  )
+  target_link_libraries(test_bus_record_file
+    bus_record_parts
+  )
+  target_link_libraries(test_bus_record_comparison
+    bus_record_parts
+  )
+  target_link_libraries(test_bus_record_scan
+    bus_record_parts
+  )
+  target_link_libraries(test_bus_record_command_line
+    bus_record_parts
   )
 endif()
 
