@@ -1573,7 +1573,8 @@ private:
     return from_al_state(lowest);
   }
 
-  // Waits until the device, or every device for id 0, reached the state, or Operational with or_operational
+  // Waits until the device, or every device for id 0, reached the state, or Operational with or_operational. Ends
+  // early when a device refused it: the master sets its error flag and leaves it alone until the next state request
   bool wait_for_device_state(const DeviceId device_id, const EthercatDeviceState target_state,
                              const std::chrono::milliseconds timeout, const bool or_operational = false)
   {
@@ -1581,13 +1582,25 @@ private:
     const auto deadline = HighPrecisionClock::now() + timeout;
     while (true) {
       bool reached = true;
-      for (DeviceId id = 1; id < slaves_.size() && reached; id++) {
+      for (DeviceId id = 1; id < slaves_.size(); id++) {
         if (device_id != 0 && id != device_id) {
           continue;
         }
-        const auto al_state = read_al_state(id);
-        const auto state = al_state ? from_al_state(*al_state) : EthercatDeviceState::None;
-        reached = state == target_state || (or_operational && state == EthercatDeviceState::Operational);
+        ec_ioctl_slave_t slave{};
+        if (read_slave(id, slave) < 0) {
+          reached = false;
+          continue;
+        }
+        if (slave.error_flag != 0) {
+          log_al_error(id);
+          logging::error(logger_) << "Device " << id << " refused the transition to '" << target_state
+                                  << "' (AL state 0x" << std::hex << static_cast<int>(slave.al_state) << std::dec
+                                  << ")";
+          return false;
+        }
+        const auto state = from_al_state(slave.al_state);
+        reached = reached && !has_error_indication(slave.al_state) &&
+                  (state == target_state || (or_operational && state == EthercatDeviceState::Operational));
       }
       if (reached) {
         // Reaching the requested state ends an error episode - a recurring error is logged again
