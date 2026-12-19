@@ -58,6 +58,12 @@ EthercatBus::EthercatBus(const Parameters& params) : logger_(logging::get_logger
 
 EthercatBus::~EthercatBus()
 {
+  // The pre-shutdown hooks of the devices still need the bus
+  try {
+    impl_->shutdown();
+  } catch (const std::exception& ex) {
+    logging::fatal(logger_) << "Exception during shutdown: " << ex.what();
+  }
   for (auto& device : impl_->get_devices()) {
     device->clear_bus();
   }

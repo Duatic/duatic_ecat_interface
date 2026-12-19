@@ -217,3 +217,27 @@ TEST_F(ProcessData, WhileActivatingIncompleteInputsDoNotReachTheDevices)
   EXPECT_EQ(input(), 0x55);
   EXPECT_GT(device_->get_last_tx_pdo_read_time(), before);
 }
+
+TEST(BusLifetime, PreShutdownHooksRunWithTheBusAttached)
+{
+  EthercatBus::Parameters params;
+  params.interface = "fake";
+  auto bus = std::make_unique<EthercatBus>(params);
+  bus->initialize();
+  const auto device = bus->acquire_device(1);
+  bool hook_ran = false;
+  bool detached = false;
+  device->register_hooks(EthercatDevice::Hooks{ .on_pre_shutdown = [&] {
+    hook_ran = true;
+    try {
+      device->change_device_state(EthercatDeviceState::PreOp, false);
+    } catch (const std::invalid_argument&) {
+      detached = true;
+    } catch (const std::logic_error&) {
+      // The fake backend does not support state changes, reaching it is enough
+    }
+  } });
+  bus.reset();
+  EXPECT_TRUE(hook_ran);
+  EXPECT_FALSE(detached);
+}

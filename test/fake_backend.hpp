@@ -120,6 +120,9 @@ public:
 
   void shutdown() override
   {
+    for (const auto& device : devices_) {
+      notify_pre_shutdown(*device);
+    }
     state_ = internal::BusState::Shutdown;
     devices_.clear();
   }
