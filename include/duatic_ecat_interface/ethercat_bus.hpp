@@ -149,8 +149,8 @@ public:
     // SOEM only: the EtherLab backend does not wait, a cycle receives the frames the previous one sent
     std::optional<std::chrono::microseconds> pdo_receive_timeout{};
 
-    // Invalid process data cycles tolerated in a row once the bus is operational, the next one is a process data
-    // fault and update_rt() throws from then on. The default rides through occasional lost frames
+    // Invalid process data cycles tolerated in a row once the bus is operational, every further one is a process data
+    // fault and update_rt() throws until a valid cycle clears it. The default rides through occasional lost frames
     std::size_t max_consecutive_invalid_cycles{ 10 };
 
     // Index n of the EtherLab master (/dev/EtherCATn) driving the bus, its kernel module binds it to the NIC. Only used
@@ -229,8 +229,9 @@ public:
    * Once the bus is 'Operational' the devices only receive the inputs of valid cycles, after an invalid one they keep
    * their last valid inputs and read time. While the bus is 'Activated' not all devices process the process data yet,
    * so the inputs are passed on whenever they arrived
-   * @throws BackendError if the bus is not 'Activated' or 'Operational', and on a process data fault: once more than
-   * Parameters::max_consecutive_invalid_cycles cycles in a row were invalid, on this and every later call
+   * @throws BackendError if the bus is not 'Activated' or 'Operational', and on a process data fault: on every invalid
+   * cycle after more than Parameters::max_consecutive_invalid_cycles in a row. The process data is still exchanged, so
+   * the next valid cycle clears the fault
    * @note thread safe
    * @return correction factor for update rate in case DC sync is active
    */

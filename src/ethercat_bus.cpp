@@ -80,14 +80,6 @@ std::optional<std::chrono::nanoseconds> EthercatBus::update_rt()
     throw BackendError("The bus object can only be spun in 'Activated' or 'Operational' state", impl_->backend());
   }
   const auto max_invalid_cycles = impl_->get_parameters().max_consecutive_invalid_cycles;
-  const auto process_data_fault = [&] {
-    return BackendError("Process data fault - more than " + std::to_string(max_invalid_cycles) +
-                            " invalid cycles in a row",
-                        impl_->backend());
-  };
-  if (process_data_fault_.load(std::memory_order_relaxed)) {
-    throw process_data_fault();
-  }
   // Obtain the current timestamp we stamp on the read /write times
   const auto now = HighPrecisionClock::now();
   // Take the latest tx pdo state from every device
@@ -101,6 +93,9 @@ std::optional<std::chrono::nanoseconds> EthercatBus::update_rt()
 
   if (cycle.valid) {
     consecutive_invalid_cycles_.store(0, std::memory_order_relaxed);
+    if (process_data_fault_.exchange(false, std::memory_order_relaxed)) {
+      logging::warning(logger_) << "Process data fault cleared by a valid cycle";
+    }
   } else {
     invalid_cycles_.fetch_add(1, std::memory_order_relaxed);
   }
@@ -114,9 +109,12 @@ std::optional<std::chrono::nanoseconds> EthercatBus::update_rt()
 
   if (!cycle.valid && gated &&
       consecutive_invalid_cycles_.fetch_add(1, std::memory_order_relaxed) + 1 > max_invalid_cycles) {
-    process_data_fault_.store(true, std::memory_order_relaxed);
-    logging::fatal(logger_) << "Process data fault - more than " << max_invalid_cycles << " invalid cycles in a row";
-    throw process_data_fault();
+    if (!process_data_fault_.exchange(true, std::memory_order_relaxed)) {
+      logging::fatal(logger_) << "Process data fault - more than " << max_invalid_cycles << " invalid cycles in a row";
+    }
+    throw BackendError("Process data fault - more than " + std::to_string(max_invalid_cycles) +
+                           " invalid cycles in a row",
+                       impl_->backend());
   }
   return cycle.dc_correction;
 }

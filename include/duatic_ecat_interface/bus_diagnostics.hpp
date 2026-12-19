@@ -253,8 +253,8 @@ struct BusStatus
   // Invalid cycles in a row while the bus is operational, reset by a valid cycle
   uint64_t consecutive_invalid_cycles = 0;
 
-  // More than EthercatBus::Parameters::max_consecutive_invalid_cycles cycles in a row were invalid. Permanent for the
-  // bus instance, EthercatBus::update_rt() throws from then on
+  // More than EthercatBus::Parameters::max_consecutive_invalid_cycles cycles in a row were invalid, cleared by the next
+  // valid cycle. EthercatBus::update_rt() throws while it is set
   bool process_data_fault = false;
 };
 

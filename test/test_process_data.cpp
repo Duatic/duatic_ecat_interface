@@ -141,7 +141,7 @@ TEST_F(ProcessData, ValidCycleAfterInvalidOnesDeliversAgain)
   EXPECT_EQ(bus_status().invalid_cycles, 1U);
 }
 
-TEST_F(ProcessData, TooManyInvalidCyclesInARowFaultTheBus)
+TEST_F(ProcessData, TooManyInvalidCyclesInARowFaultTheBusUntilAValidCycle)
 {
   make_operational();
   cycle(expected_wkc, 0x11);
@@ -155,11 +155,23 @@ TEST_F(ProcessData, TooManyInvalidCyclesInARowFaultTheBus)
   EXPECT_EQ(bus_status().consecutive_invalid_cycles, max_invalid_cycles + 1);
   EXPECT_EQ(input(), 0x11);
 
-  // The fault is permanent: no further process data is exchanged, also not a valid cycle
+  // The process data keeps being exchanged while faulted
   const auto exchanged = fake_->exchanged_cycles();
-  EXPECT_THROW(cycle(expected_wkc, 0x33), BackendError);
-  EXPECT_EQ(fake_->exchanged_cycles(), exchanged);
+  EXPECT_THROW(cycle(expected_wkc + 1, 0x22), BackendError);
+  EXPECT_EQ(fake_->exchanged_cycles(), exchanged + 1);
+  EXPECT_TRUE(bus_status().process_data_fault);
   EXPECT_EQ(input(), 0x11);
+
+  EXPECT_NO_THROW(cycle(expected_wkc, 0x33));
+  EXPECT_FALSE(bus_status().process_data_fault);
+  EXPECT_EQ(bus_status().consecutive_invalid_cycles, 0U);
+  EXPECT_EQ(input(), 0x33);
+
+  // A new fault needs the full count of invalid cycles again
+  for (std::size_t i = 0; i < max_invalid_cycles; ++i) {
+    EXPECT_NO_THROW(cycle(expected_wkc + 1, 0x22));
+  }
+  EXPECT_THROW(cycle(expected_wkc + 1, 0x22), BackendError);
 }
 
 TEST_F(ProcessData, ValidCycleResetsTheCountTowardsTheFault)
