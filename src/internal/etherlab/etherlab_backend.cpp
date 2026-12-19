@@ -169,13 +169,14 @@ public:
       }
       if (HighPrecisionClock::now() > scan_deadline) {
         release_master();
-        throw BackendError("The master did not finish scanning the bus - aborting initialization", Backend::Etherlab);
+        throw TransitionTimeout("The master did not finish scanning the bus - aborting initialization",
+                                Backend::Etherlab);
       }
       std::this_thread::sleep_for(state_poll_interval);
     }
     if (master_info.slave_count == 0) {
       release_master();
-      throw BackendError("No devices found on the bus", Backend::Etherlab, 0);
+      throw NoDevicesFound("No devices found on the bus", Backend::Etherlab, 0);
     }
     if (master_info.slave_count > std::numeric_limits<DeviceId>::max()) {
       release_master();
@@ -247,9 +248,13 @@ public:
     }
 
     // The master requests PreOp from every device on its own once its scan is done
-    if (!wait_for_device_state(0, EthercatDeviceState::PreOp, params_.timeout_transition_preop)) {
+    if (const auto outcome = wait_for_device_state(0, EthercatDeviceState::PreOp, params_.timeout_transition_preop);
+        outcome != TransitionOutcome::Reached) {
       shutdown();
-      throw BackendError("Devices did not reach 'PRE_OP' state - aborting initialization", Backend::Etherlab);
+      if (outcome == TransitionOutcome::Refused) {
+        throw TransitionRefused("Devices refused the 'PRE_OP' state - aborting initialization", Backend::Etherlab);
+      }
+      throw TransitionTimeout("Devices did not reach 'PRE_OP' state - aborting initialization", Backend::Etherlab);
     }
 
     for (DeviceId id = 1; id <= device_count; id++) {
@@ -434,10 +439,10 @@ public:
     {
       const auto service = serve_requests();
       safeop_reached = wait_for_device_state(
-          0, EthercatDeviceState::SafeOp,
-          params_.timeout_transition_preop +
-              transition_timeout(params_, EthercatDeviceState::PreOp, EthercatDeviceState::SafeOp),
-          true);
+                           0, EthercatDeviceState::SafeOp,
+                           params_.timeout_transition_preop +
+                               transition_timeout(params_, EthercatDeviceState::PreOp, EthercatDeviceState::SafeOp),
+                           true) == TransitionOutcome::Reached;
       for (DeviceId id = 1; safeop_reached && params_.dc_enabled && !sync0_failed && id < slaves_.size(); id++) {
         if (slaves_[id].info.has_dc && slaves_[id].has_dc_system_time && !verify_sync0(id)) {
           sync0_failed = id;
@@ -728,7 +733,7 @@ public:
       return res;
     }
 
-    const bool success = wait_for_device_state(device_id, target_state, timeout);
+    const bool success = wait_for_device_state(device_id, target_state, timeout) == TransitionOutcome::Reached;
     if (!success) {
       logging::warning(logger_) << "Device went not into desired target state within timeout";
     }
@@ -1097,11 +1102,17 @@ private:
                              std::to_string(module.master_count),
                          Backend::Etherlab);
     }
-    master_ = ecrt_request_master(index);
+    master_ = ecrt_open_master(index);
     if (master_ == nullptr) {
-      throw BackendError("Failed to request EtherLab master " + std::to_string(index) +
-                             " - another application may hold it",
-                         Backend::Etherlab);
+      throw BackendError("Failed to open EtherLab master " + std::to_string(index), Backend::Etherlab);
+    }
+    if (const int ret = ecrt_master_reserve(master_); ret < 0) {
+      if (ret == -EBUSY) {
+        throw MasterInUse("EtherLab master " + std::to_string(index) + " is held by another application",
+                          Backend::Etherlab, ret);
+      }
+      throw BackendError("Failed to reserve EtherLab master " + std::to_string(index) + ": " + error_message(ret),
+                         Backend::Etherlab, ret);
     }
     logging::info(logger_) << "Requested EtherLab master " << index << " (" << path << ")";
   }
@@ -1587,8 +1598,8 @@ private:
 
   // Waits until the device, or every device for id 0, reached the state, or Operational with or_operational. Ends
   // early when a device refused it: the master sets its error flag and leaves it alone until the next state request
-  bool wait_for_device_state(const DeviceId device_id, const EthercatDeviceState target_state,
-                             const std::chrono::milliseconds timeout, const bool or_operational = false)
+  TransitionOutcome wait_for_device_state(const DeviceId device_id, const EthercatDeviceState target_state,
+                                          const std::chrono::milliseconds timeout, const bool or_operational = false)
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     const auto deadline = HighPrecisionClock::now() + timeout;
@@ -1608,7 +1619,7 @@ private:
           logging::error(logger_) << "Device " << id << " refused the transition to '" << target_state
                                   << "' (AL state 0x" << std::hex << static_cast<int>(slave.al_state) << std::dec
                                   << ")";
-          return false;
+          return TransitionOutcome::Refused;
         }
         const auto state = from_al_state(slave.al_state);
         reached = reached && !has_error_indication(slave.al_state) &&
@@ -1619,10 +1630,10 @@ private:
         if (device_id != 0) {
           last_acknowledged_al_status_codes_[device_id] = 0;
         }
-        return true;
+        return TransitionOutcome::Reached;
       }
       if (HighPrecisionClock::now() >= deadline) {
-        return false;
+        return TransitionOutcome::TimedOut;
       }
       std::this_thread::sleep_for(state_poll_interval);
     }

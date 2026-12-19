@@ -34,6 +34,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>  // NOLINT(build/include_order)
@@ -59,6 +60,18 @@ struct ProcessDataCycle
   bool inputs_valid{ false };
   // Correction of the update rate while DC sync is active
   std::optional<std::chrono::nanoseconds> dc_correction{};
+};
+
+/**
+ * @brief Result of waiting for devices to reach a requested state
+ */
+enum class TransitionOutcome : uint8_t
+{
+  Reached = 0,
+  // At least one device refused the transition
+  Refused = 1,
+  // The timeout passed, or a device stopped answering
+  TimedOut = 2
 };
 }  // namespace internal
 

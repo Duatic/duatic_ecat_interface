@@ -47,11 +47,14 @@ static_assert(std::is_same_v<decltype(std::declval<EthercatBus&>().register_writ
 
 // Devices are only created by the bus, and only the bus triggers their hooks
 static_assert(!std::is_constructible_v<EthercatDevice, EthercatBus*, DeviceInfo>);
+
 template <typename Device>
-concept HookTriggersAccessible = requires(Device& device) {
+concept HookTriggersAccessible = requires(Device& device)
+{
   device.on_startup();
   device.on_pdo_configured(std::size_t{}, std::size_t{});
 };
+
 static_assert(!HookTriggersAccessible<EthercatDevice>);
 
 TEST(Exceptions, RuntimeErrorsShareTheLibraryBase)
@@ -62,6 +65,19 @@ TEST(Exceptions, RuntimeErrorsShareTheLibraryBase)
   EXPECT_THROW(throw ExecutorError("executor"), EthercatError);
   // Existing handlers of std::runtime_error keep catching them
   EXPECT_THROW(throw EthercatError("base"), std::runtime_error);
+}
+
+TEST(Exceptions, StartFailuresAreBackendErrors)
+{
+  EXPECT_THROW(throw NoDevicesFound("none"), BackendError);
+  EXPECT_THROW(throw TransitionTimeout("timeout"), BackendError);
+  EXPECT_THROW(throw TransitionRefused("refused"), BackendError);
+  EXPECT_THROW(throw MasterInUse("in use"), BackendError);
+
+  const TransitionRefused refused("Devices refused the 'PRE_OP' state", Backend::SOEM, 22);
+  EXPECT_STREQ(refused.std::runtime_error::what(), "Devices refused the 'PRE_OP' state");
+  EXPECT_EQ(refused.get_backend(), Backend::SOEM);
+  EXPECT_EQ(refused.get_error_code(), 22);
 }
 
 TEST(ALStatusCode, IsDecodedByItsOwnFunction)

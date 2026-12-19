@@ -137,7 +137,7 @@ public:
       if (context_.ecatSlavecount_ > 0) {
         throw BackendError("Node address setup failed for the devices found on the bus", Backend::SOEM, device_count);
       }
-      throw BackendError("No devices found on the bus", Backend::SOEM, device_count);
+      throw NoDevicesFound("No devices found on the bus", Backend::SOEM, device_count);
     }
 
     // Needed for diagnostics
@@ -183,11 +183,12 @@ public:
     update_bus_state(BusState::Initialized);
 
     // ecx_config_init() does not evaluate whether the devices reached Init
-    if (!wait_for_all_devices_target_state(ec_state::EC_STATE_INIT,
-                                           remaining(init_request_tp + params_.timeout_transition_back_to_init))) {
+    if (const auto outcome = wait_for_all_devices_target_state(
+            ec_state::EC_STATE_INIT, remaining(init_request_tp + params_.timeout_transition_back_to_init));
+        outcome != TransitionOutcome::Reached) {
       log_state_change_failure(0, ec_state::EC_STATE_INIT);
       shutdown();
-      throw BackendError("Devices did not reach 'INIT' state - aborting initialization", Backend::SOEM);
+      throw_initialization_failure(outcome, "INIT");
     }
     read_device_emulation();
 
@@ -203,11 +204,14 @@ public:
     }
 
     const auto preop_deadline = HighPrecisionClock::now() + params_.timeout_transition_preop;
-    if (!set_device_target_state(0, ec_state::EC_STATE_PRE_OP) ||
-        !wait_for_all_devices_target_state(ec_state::EC_STATE_PRE_OP, remaining(preop_deadline))) {
+    const auto preop_outcome =
+        set_device_target_state(0, ec_state::EC_STATE_PRE_OP) ?
+            wait_for_all_devices_target_state(ec_state::EC_STATE_PRE_OP, remaining(preop_deadline)) :
+            TransitionOutcome::TimedOut;
+    if (preop_outcome != TransitionOutcome::Reached) {
       log_state_change_failure(0, ec_state::EC_STATE_PRE_OP);
       shutdown();
-      throw BackendError("Devices did not reach 'PRE_OP' state - aborting initialization", Backend::SOEM);
+      throw_initialization_failure(preop_outcome, "PRE_OP");
     }
 
     // SOEM style iteration - we need to start at 1 because 0 is the master
@@ -1003,10 +1007,18 @@ public:
     return true;
   }
 
+  [[noreturn]] static void throw_initialization_failure(const TransitionOutcome outcome, const std::string& state)
+  {
+    if (outcome == TransitionOutcome::Refused) {
+      throw TransitionRefused("Devices refused the '" + state + "' state - aborting initialization", Backend::SOEM);
+    }
+    throw TransitionTimeout("Devices did not reach '" + state + "' state - aborting initialization", Backend::SOEM);
+  }
+
   // Waits until every device in `ids` is in `target_state` without the Error Flag, or has refused the request, or
-  // stopped answering, or the deadline passed. Call with state_mutex_ held. True only if all reached it.
-  bool wait_for_states_locked(const std::vector<DeviceId>& ids, const ec_state target_state,
-                              const std::chrono::milliseconds timeout)
+  // stopped answering, or the deadline passed. Call with state_mutex_ held.
+  TransitionOutcome wait_for_states_locked(const std::vector<DeviceId>& ids, const ec_state target_state,
+                                           const std::chrono::milliseconds timeout)
   {
     constexpr int max_failed_reads = 50;  // consecutive reads without an answer before a device is given up
 
@@ -1017,12 +1029,13 @@ public:
       int failed_reads;
       bool done;
       bool reached;
+      bool refused;
     };
 
     std::vector<Entry> entries;
     for (const auto id : ids) {
       const auto& slave = context_.ecatSlavelist_[id];
-      entries.push_back(Entry{ id, RefusalWatch{ slave.state, slave.ALstatuscode }, 0, false, false });
+      entries.push_back(Entry{ id, RefusalWatch{ slave.state, slave.ALstatuscode }, 0, false, false, false });
     }
     const auto deadline = HighPrecisionClock::now() + timeout;
     do {
@@ -1045,6 +1058,7 @@ public:
             last_acknowledged_al_status_codes_[entry.id] = 0;
           } else if (entry.watch.refused(slave.state, slave.ALstatuscode)) {
             entry.done = true;
+            entry.refused = true;
           }
         }
         all_done = all_done && entry.done;
@@ -1054,7 +1068,12 @@ public:
       }
       std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
     } while (HighPrecisionClock::now() < deadline);
-    return std::all_of(entries.begin(), entries.end(), [](const Entry& e) { return e.reached; });
+    if (std::all_of(entries.begin(), entries.end(), [](const Entry& e) { return e.reached; })) {
+      return TransitionOutcome::Reached;
+    }
+    return std::any_of(entries.begin(), entries.end(), [](const Entry& e) { return e.refused; }) ?
+               TransitionOutcome::Refused :
+               TransitionOutcome::TimedOut;
   }
 
   bool wait_for_device_target_state(const DeviceId device_id, ec_state target_state,
@@ -1066,10 +1085,11 @@ public:
       const auto timeout_us = static_cast<int>(std::chrono::microseconds(timeout).count());
       return ecx_statecheck(&context_.context, 0, target_state, timeout_us) == target_state;
     }
-    return wait_for_states_locked({ device_id }, target_state, timeout);
+    return wait_for_states_locked({ device_id }, target_state, timeout) == TransitionOutcome::Reached;
   }
 
-  bool wait_for_all_devices_target_state(const ec_state target_state, const std::chrono::milliseconds timeout)
+  TransitionOutcome wait_for_all_devices_target_state(const ec_state target_state,
+                                                      const std::chrono::milliseconds timeout)
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     std::vector<DeviceId> ids;
