@@ -79,6 +79,8 @@ constexpr RegisterAddress register_pdi_control = 0x0140;
 constexpr RegisterAddress register_rx_error_counter = 0x0300;
 constexpr RegisterAddress register_lost_link_counter = 0x0310;
 constexpr RegisterAddress register_dc_system_time_difference = 0x092C;
+constexpr RegisterAddress register_dc_sync_activation = 0x0981;
+constexpr RegisterAddress register_dc_sync0_cycle_time = 0x09A0;
 
 // Device emulation bit of the PDI Control register 0x0140 read as 16 bit: 0x0141.0 (ETG.1000.4 Table 35)
 constexpr uint16_t pdi_control_device_emulation = 0x0100;
@@ -428,6 +430,7 @@ public:
     // As with SOEM the devices are awaited in SafeOp, the master takes them there through Init with frames that carry
     // no process data yet
     bool safeop_reached = false;
+    std::optional<DeviceId> sync0_failed;
     {
       const auto service = serve_requests();
       safeop_reached = wait_for_device_state(
@@ -435,10 +438,19 @@ public:
           params_.timeout_transition_preop +
               transition_timeout(params_, EthercatDeviceState::PreOp, EthercatDeviceState::SafeOp),
           true);
+      for (DeviceId id = 1; safeop_reached && params_.dc_enabled && !sync0_failed && id < slaves_.size(); id++) {
+        if (slaves_[id].info.has_dc && slaves_[id].has_dc_system_time && !verify_sync0(id)) {
+          sync0_failed = id;
+        }
+      }
     }
     if (!safeop_reached) {
       shutdown();
       throw BackendError("Devices did not reach 'SAFE_OP' state - aborting activation", Backend::Etherlab);
+    }
+    if (sync0_failed) {
+      shutdown();
+      throw BackendError("SYNC0 setup failed on device " + std::to_string(*sync0_failed), Backend::Etherlab);
     }
 
     // Bus is now in activated state so the update method knows that it needs to wait for OPERATIONAL first
@@ -1614,6 +1626,40 @@ private:
       }
       std::this_thread::sleep_for(state_poll_interval);
     }
+  }
+
+  // Reads back the SYNC0 activation and cycle time the master wrote on the way to SafeOp
+  bool verify_sync0(const DeviceId device_id) const
+  {
+    const auto read_back = [&](const RegisterAddress address, const char* name, std::span<uint8_t> data) {
+      for (int attempt = 0; attempt < 3; attempt++) {
+        if (read_register(device_id, address, data)) {
+          return true;
+        }
+      }
+      logging::error(logger_) << "Device id " << device_id << ": could not read back " << name;
+      return false;
+    };
+    std::array<uint8_t, 1> sync_activation{};
+    if (!read_back(register_dc_sync_activation, "SYNC0 activation (0x0981)", sync_activation)) {
+      return false;
+    }
+    if (sync_activation[0] != (dc_assign_activate_sync0 >> 8)) {
+      logging::error(logger_) << "Device id " << device_id << ": SYNC0 activation is 0x" << std::hex
+                              << static_cast<int>(sync_activation[0]) << std::dec << ", expected 0x03";
+      return false;
+    }
+    std::array<uint8_t, 4> raw{};
+    if (!read_back(register_dc_sync0_cycle_time, "SYNC0 cycle time (0x09A0)", raw)) {
+      return false;
+    }
+    const uint32_t cycle_time = raw[0] | (raw[1] << 8) | (raw[2] << 16) | (static_cast<uint32_t>(raw[3]) << 24);
+    if (cycle_time != static_cast<uint32_t>(params_.cycle_time.count())) {
+      logging::error(logger_) << "Device id " << device_id << ": SYNC0 cycle time is " << cycle_time << " ns, expected "
+                              << params_.cycle_time.count() << " ns";
+      return false;
+    }
+    return true;
   }
 
   // Logs the AL Status Code of a device with the Error Flag - only when it changes, the master acknowledges it
