@@ -32,6 +32,7 @@
 
 #pragma once
 #include <span>
+#include <atomic>
 #include <memory>
 #include <vector>
 #include <cstdint>
@@ -104,13 +105,15 @@ using EthercatDevicePtr = std::shared_ptr<EthercatDevice>;
  * diagnostics(force_update = true)                  | not thread safe
  * pop_mailbox_events()                              | thread safe
  * list_interfaces() (static)                        | thread safe
- * used_backend() (static)                           | thread safe
+ * used_backend()                                    | thread safe
  */
 class EthercatBus final
 {
 public:
   struct Parameters
   {
+    // Master implementation driving the bus, it has to be compiled into this library
+    Backend backend{ Backend::SOEM };
     // Name of the ethernet interface
     std::string interface;
     std::size_t pdo_buffer_size{ 8192 };
@@ -143,9 +146,26 @@ public:
 
     // How long one cycle waits for its process data frames to come back. A lost frame costs this much of the cycle.
     // Unset: 3/4 of cycle_time, at most 2 ms (SOEM's default, also used when there is no cycle time)
+    // SOEM only: the EtherLab backend does not wait, a cycle receives the frames the previous one sent
     std::optional<std::chrono::microseconds> pdo_receive_timeout{};
+
+    // Invalid process data cycles tolerated in a row once the bus is operational, every further one is a process data
+    // fault and update_rt() throws until a valid cycle clears it. The default rides through occasional lost frames
+    std::size_t max_consecutive_invalid_cycles{ 10 };
+
+    // Index n of the EtherLab master (/dev/EtherCATn) driving the bus, its kernel module binds it to the NIC. Only used
+    // by the EtherLab backend, which ignores the interface
+    unsigned int etherlab_master_index{ 0 };
   };
 
+  /**
+   * @brief BackendImpl - implementation of a backend, defined in an internal header that is not installed
+   */
+  class BackendImpl;
+
+  /**
+   * @throws BackendError if the backend selected in the parameters is not compiled into this library
+   */
   explicit EthercatBus(const Parameters& params);
   ~EthercatBus();
 
@@ -206,6 +226,12 @@ public:
 
   /**
    * @brief update_rt - perform a single bus update step
+   * Once the bus is 'Operational' the devices only receive the inputs of valid cycles, after an invalid one they keep
+   * their last valid inputs and read time. While the bus is 'Activated' not all devices process the process data yet,
+   * so the inputs are passed on whenever they arrived
+   * @throws BackendError if the bus is not 'Activated' or 'Operational', and on a process data fault: on every invalid
+   * cycle after more than Parameters::max_consecutive_invalid_cycles in a row. The process data is still exchanged, so
+   * the next valid cycle clears the fault
    * @note thread safe
    * @return correction factor for update rate in case DC sync is active
    */
@@ -256,6 +282,7 @@ public:
    * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
    * mailbox polls. If SDO latency matters, set a small timer slack on the calling thread
    * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
+   * SOEM only: with the EtherLab backend the caller waits in the master's ioctl, without polling.
    */
   SDOReadResult read_sdo_untyped(std::span<uint8_t> data, const DeviceId device_id, const SDOIndex index,
                                  const SDOSubIndex sub_index, bool check_size = true);
@@ -268,6 +295,7 @@ public:
    * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
    * mailbox polls. If SDO latency matters, set a small timer slack on the calling thread
    * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
+   * SOEM only: with the EtherLab backend the caller waits in the master's ioctl, without polling.
    */
   SDOWriteResult write_sdo_untyped(std::span<const uint8_t> data, const DeviceId device_id, const SDOIndex index,
                                    const SDOSubIndex sub_index);
@@ -334,6 +362,7 @@ public:
    * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
    * mailbox polls. If transfer latency matters, set a small timer slack on the calling thread
    * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
+   * SOEM only: with the EtherLab backend the caller waits in the master's ioctl, without polling.
    * @note thread safe
    */
   FoEWriteResult foe_write(const DeviceId device_id, const std::string& file_name, std::span<const uint8_t> data);
@@ -345,6 +374,7 @@ public:
    * @note The blocking calls run on the caller's thread and sleep 200 us (more with the default timer slack) between
    * mailbox polls. If transfer latency matters, set a small timer slack on the calling thread
    * (prctl(PR_SET_TIMERSLACK, 1000); per thread, inherited by child threads). Not measured on hardware.
+   * SOEM only: with the EtherLab backend the caller waits in the master's ioctl, without polling.
    * @note thread safe
    */
   FoEReadValue foe_read(const DeviceId device_id, const std::string& file_name, std::span<uint8_t> buffer);
@@ -399,17 +429,21 @@ public:
    */
   static std::vector<std::string> list_interfaces();
   /**
-   * @brief used_backend - obtain the configured and used backend implementation identifier
+   * @brief used_backend - obtain the identifier of the backend implementation this bus runs on
    * @note this is mostly for debugging and identification purposes
    * @note thread safe
    */
-  static Backend used_backend();
+  Backend used_backend() const;
 
 private:
   // Pimpl pattern which hides the actual backend implementation
-  class BackendImpl;
   std::unique_ptr<BackendImpl> impl_;
   logging::Logger logger_;
+
+  // Process data validity, reported in BusStatus
+  std::atomic<uint64_t> invalid_cycles_{ 0 };
+  std::atomic<uint64_t> consecutive_invalid_cycles_{ 0 };
+  std::atomic_bool process_data_fault_{ false };
 
   // Dispatch functions we keep here in order to have a better access model in the EthercatDevice classes
   void dispatch_device_update_write(EthercatDevice& device, const HighPrecisionTimeStamp& tp);

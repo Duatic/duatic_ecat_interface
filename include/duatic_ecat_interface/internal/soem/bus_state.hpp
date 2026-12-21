@@ -35,6 +35,7 @@
 #include <algorithm>
 
 #include "duatic_ecat_interface/ethercat_bus.hpp"
+#include "duatic_ecat_interface/internal/bus_state.hpp"
 
 #include <soem_vendor/ethercat.h>  // NOLINT(build/include_order)
 
@@ -43,39 +44,6 @@
 
 namespace duatic::ecat_interface::internal::soem
 {
-
-enum class BusState
-{
-  PreInit,
-  Initialized,
-  Configured,
-  Activated,
-  Operational,
-  ShuttingDown,
-  Shutdown
-};
-
-inline std::ostream& operator<<(std::ostream& os, BusState state)
-{
-  switch (state) {
-    case BusState::PreInit:
-      return os << "PreInit";
-    case BusState::Initialized:
-      return os << "Initialized";
-    case BusState::Configured:
-      return os << "Configured";
-    case BusState::Activated:
-      return os << "Activated";
-    case BusState::Operational:
-      return os << "Operational";
-    case BusState::ShuttingDown:
-      return os << "ShuttingDown";
-    case BusState::Shutdown:
-      return os << "Shutdown";
-  }
-
-  return os << "Unknown";
-}
 
 static constexpr ec_state map_to_soem_device_state(const EthercatDeviceState state)
 {
@@ -222,6 +190,13 @@ constexpr uint16_t al_control_request(const ec_state target_state, const uint16_
 constexpr uint16_t valid_al_status_code(const uint16_t al_status, const uint16_t al_status_code)
 {
   return has_error_indication(al_status) ? al_status_code : 0;
+}
+
+// Process data is valid only if the working counter matches exactly: anything else means devices did not process it
+// or the frame is not this cycle's
+constexpr bool process_data_valid(const int wkc, const int expected_wkc)
+{
+  return wkc == expected_wkc;
 }
 
 // Time left until the deadline of a transition (ETG.2000: timeouts count from the request), 0 once it has passed

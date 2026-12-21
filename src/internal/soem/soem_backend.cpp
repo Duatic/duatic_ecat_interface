@@ -52,6 +52,7 @@
 #include "duatic_ecat_interface/realtime_utils.hpp"
 
 #include "duatic_ecat_interface/internal/backend_impl.hpp"
+#include "duatic_ecat_interface/internal/soem/soem_backend.hpp"
 #include "duatic_ecat_interface/internal/soem/soem_context.hpp"
 #include "duatic_ecat_interface/internal/soem/bus_state.hpp"
 #include "duatic_ecat_interface/internal/soem/esc_registers.hpp"
@@ -60,17 +61,9 @@
 #include "duatic_ecat_interface/internal/nic.hpp"
 #include "duatic_ecat_interface/internal/network.hpp"
 
-// Implementation of the EthercatBus for the SOEM library
-namespace duatic::ecat_interface
+// Implementation of the EthercatBus backend for the SOEM library
+namespace duatic::ecat_interface::internal::soem
 {
-
-using namespace internal::soem;  // NOLINT(build/namespaces)
-
-// Helper function to convert the ALStatusCode into a human readable string
-std::string al_status_code_to_string(const ALStatusCode code)
-{
-  return std::string(ec_ALstatuscode2string(code));
-}
 
 // Describes a failed mailbox access by the event the device answered with, including its protocol specific code
 std::string describe_failure(const std::optional<MailboxEvent>& event)
@@ -87,17 +80,17 @@ std::string describe_failure(const std::optional<MailboxEvent>& event)
   return description.str();
 }
 
-struct EthercatBus::BackendImpl
+class SoemBackend final : public EthercatBus::BackendImpl
 {
-  explicit BackendImpl(const Parameters& params, EthercatBus* owner)
-    : params_(params)
-    , owner_(owner)
+public:
+  SoemBackend(const Parameters& params, EthercatBus* owner)
+    : BackendImpl(params, owner)
     , logger_(logging::get_logger("SOEM-Backend"))
     , dc_sync_(params.cycle_time, params_.master_send_offset)
   {
   }
 
-  ~BackendImpl()
+  ~SoemBackend() override
   {
     try {
       shutdown();
@@ -106,7 +99,12 @@ struct EthercatBus::BackendImpl
     }
   }
 
-  int initialize()
+  Backend backend() const override
+  {
+    return Backend::SOEM;
+  }
+
+  int initialize() override
   {
     if (get_bus_state() != BusState::PreInit) {
       throw BackendError("Bus is already initialized", Backend::SOEM);
@@ -139,7 +137,7 @@ struct EthercatBus::BackendImpl
       if (context_.ecatSlavecount_ > 0) {
         throw BackendError("Node address setup failed for the devices found on the bus", Backend::SOEM, device_count);
       }
-      throw BackendError("No devices found on the bus", Backend::SOEM, device_count);
+      throw NoDevicesFound("No devices found on the bus", Backend::SOEM, device_count);
     }
 
     // Needed for diagnostics
@@ -185,11 +183,12 @@ struct EthercatBus::BackendImpl
     update_bus_state(BusState::Initialized);
 
     // ecx_config_init() does not evaluate whether the devices reached Init
-    if (!wait_for_all_devices_target_state(ec_state::EC_STATE_INIT,
-                                           remaining(init_request_tp + params_.timeout_transition_back_to_init))) {
+    if (const auto outcome = wait_for_all_devices_target_state(
+            ec_state::EC_STATE_INIT, remaining(init_request_tp + params_.timeout_transition_back_to_init));
+        outcome != TransitionOutcome::Reached) {
       log_state_change_failure(0, ec_state::EC_STATE_INIT);
       shutdown();
-      throw BackendError("Devices did not reach 'INIT' state - aborting initialization", Backend::SOEM);
+      throw_initialization_failure(outcome, "INIT");
     }
     read_device_emulation();
 
@@ -205,24 +204,25 @@ struct EthercatBus::BackendImpl
     }
 
     const auto preop_deadline = HighPrecisionClock::now() + params_.timeout_transition_preop;
-    if (!set_device_target_state(0, ec_state::EC_STATE_PRE_OP) ||
-        !wait_for_all_devices_target_state(ec_state::EC_STATE_PRE_OP, remaining(preop_deadline))) {
+    const auto preop_outcome =
+        set_device_target_state(0, ec_state::EC_STATE_PRE_OP) ?
+            wait_for_all_devices_target_state(ec_state::EC_STATE_PRE_OP, remaining(preop_deadline)) :
+            TransitionOutcome::TimedOut;
+    if (preop_outcome != TransitionOutcome::Reached) {
       log_state_change_failure(0, ec_state::EC_STATE_PRE_OP);
       shutdown();
-      throw BackendError("Devices did not reach 'PRE_OP' state - aborting initialization", Backend::SOEM);
+      throw_initialization_failure(preop_outcome, "PRE_OP");
     }
 
     // SOEM style iteration - we need to start at 1 because 0 is the master
     for (int i = 1; i < device_count + 1; i++) {
-      // The constructor is private to the bus, which std::make_shared cannot reach
-      devices_.emplace_back(
-          std::shared_ptr<EthercatDevice>(new EthercatDevice(owner_, scan(static_cast<DeviceId>(i)))));
+      devices_.emplace_back(create_device(scan(static_cast<DeviceId>(i))));
     }
 
     return device_count;
   }
 
-  std::shared_ptr<EthercatDevice> acquire_device(const DeviceId device_id)
+  std::shared_ptr<EthercatDevice> acquire_device(const DeviceId device_id) override
   {
     if (get_bus_state() != BusState::Initialized) {
       throw BackendError("You may only acquire devices in the bus state: 'Initialized'", Backend::SOEM);
@@ -241,14 +241,8 @@ struct EthercatBus::BackendImpl
     return *device;
   }
 
-  const Parameters& get_parameters() const
-  {
-    return params_;
-  }
-
   SDOReadResult read_sdo_untyped(std::span<uint8_t> data, const DeviceId device_id, const SDOIndex index,
-                                 const SDOSubIndex sub_index = 0, bool check_size = true,
-                                 const int timeout = EC_TIMEOUTRXM)
+                                 const SDOSubIndex sub_index, bool check_size) override
   {
     // NOTE we only report some errors as exceptions as for example working counter too low can happen also in normal
     // operation In this case simply false is returned
@@ -267,7 +261,7 @@ struct EthercatBus::BackendImpl
     // Directly perform the read
     int actual_size = requested_size;
     const int wkc =
-        ecx_SDOread(&context_.context, device_id, index, sub_index, FALSE, &actual_size, data.data(), timeout);
+        ecx_SDOread(&context_.context, device_id, index, sub_index, FALSE, &actual_size, data.data(), EC_TIMEOUTRXM);
 
     const MailboxAccess access{ device_id, MailboxProtocol::CoE, index, sub_index };
     auto [event, failed] = finish_mailbox_access(access, wkc);
@@ -299,15 +293,14 @@ struct EthercatBus::BackendImpl
   }
 
   void read_sdo_untyped_async(const SDOReadCallback& cb, std::span<uint8_t> data, const DeviceId device_id,
-                              const SDOIndex index, const SDOSubIndex sub_index = 0, bool check_size = true,
-                              const int timeout = EC_TIMEOUTRXM)
+                              const SDOIndex index, const SDOSubIndex sub_index, bool check_size) override
   {
-    const auto result = read_sdo_untyped(data, device_id, index, sub_index, check_size, timeout);
+    const auto result = read_sdo_untyped(data, device_id, index, sub_index, check_size);
     cb(data, device_id, index, sub_index, result);
   }
 
   SDOWriteResult write_sdo_untyped(std::span<const uint8_t> data, const DeviceId device_id, const SDOIndex index,
-                                   const SDOSubIndex sub_index = 0, const int timeout = EC_TIMEOUTRXM)
+                                   const SDOSubIndex sub_index) override
   {
     std::lock_guard<std::mutex> lock(mailbox_mutex_);
     // Only on an initialized bus and on devices that are actually on the bus
@@ -318,7 +311,7 @@ struct EthercatBus::BackendImpl
     drain_mailbox_events();
     // Directly perform the write
     const int wkc = ecx_SDOwrite(&context_.context, device_id, index, sub_index, FALSE, static_cast<int>(data.size()),
-                                 const_cast<uint8_t*>(data.data()), timeout);
+                                 const_cast<uint8_t*>(data.data()), EC_TIMEOUTRXM);
 
     const MailboxAccess access{ device_id, MailboxProtocol::CoE, index, sub_index };
     auto [event, failed] = finish_mailbox_access(access, wkc);
@@ -335,9 +328,9 @@ struct EthercatBus::BackendImpl
   }
 
   void write_sdo_untyped_async(const SDOWriteCallback& cb, std::span<const uint8_t> data, const DeviceId device_id,
-                               const SDOIndex index, const SDOSubIndex sub_index = 0, const int timeout = EC_TIMEOUTRXM)
+                               const SDOIndex index, const SDOSubIndex sub_index) override
   {
-    const auto result = write_sdo_untyped(data, device_id, index, sub_index, timeout);
+    const auto result = write_sdo_untyped(data, device_id, index, sub_index);
     cb(device_id, index, sub_index, result);
   }
 
@@ -346,19 +339,14 @@ struct EthercatBus::BackendImpl
     return context_.ecatSlavecount_;
   }
 
-  std::vector<std::shared_ptr<EthercatDevice>> get_devices() const
-  {
-    return devices_;
-  }
-
-  void startup()
+  void startup() override
   {
     if (get_bus_state() != BusState::Initialized) {
       throw BackendError("Cannot perform startup - bus needs to be in 'Initialized' state", Backend::SOEM);
     }
     // Give the device the chance to prepare its pdo mapping
     for (auto& device : devices_) {
-      device->on_startup();
+      notify_startup(*device);
     }
 
     // Disable symmetrical transfers.
@@ -477,12 +465,12 @@ struct EthercatBus::BackendImpl
 
     // Notify all devices that the pdos have now been configured
     for (auto& device : devices_) {
-      device->on_pdo_configured(context_.ecatSlavelist_[device->get_device_id()].Obytes,
-                                context_.ecatSlavelist_[device->get_device_id()].Ibytes);
+      notify_pdo_configured(*device, context_.ecatSlavelist_[device->get_device_id()].Obytes,
+                            context_.ecatSlavelist_[device->get_device_id()].Ibytes);
     }
   }
 
-  void activate()
+  void activate() override
   {
     if (get_bus_state() != BusState::Configured) {
       throw BackendError("Cannot perform activate - bus needs to be in 'Configured' state", Backend::SOEM);
@@ -490,7 +478,7 @@ struct EthercatBus::BackendImpl
 
     // Give the device the chance to perform any last steps before we bring them into safeop
     for (auto& device : devices_) {
-      device->on_pre_activate();
+      notify_pre_activate(*device);
     }
 
     // Reset activation timestamp (needed in case of bus restart)
@@ -529,11 +517,16 @@ struct EthercatBus::BackendImpl
 
     // Give the devices the chance to perform any last steps before the operational stage starts
     for (auto& device : devices_) {
-      device->on_post_activate();
+      notify_post_activate(*device);
     }
   }
 
-  void shutdown(const bool keep_devices = false)
+  void shutdown() override
+  {
+    shutdown(false);
+  }
+
+  void shutdown(const bool keep_devices)
   {
     // Bus is already shutdown - not need to do anything
     if (get_bus_state() == BusState::Shutdown) {
@@ -565,7 +558,7 @@ struct EthercatBus::BackendImpl
     // in the pre-shutdown function to use the synchronous calls
     update_bus_state(BusState::ShuttingDown);
     for (auto& device : devices_) {
-      device->on_pre_shutdown();
+      notify_pre_shutdown(*device);
     }
 
     // Bring all devices into pre-op - one request per device so that devices with a pending error acknowledge it,
@@ -586,7 +579,7 @@ struct EthercatBus::BackendImpl
       update_bus_state(BusState::Shutdown);
     }
     for (auto& device : devices_) {
-      device->on_post_shutdown();
+      notify_post_shutdown(*device);
     }
     // The RT thread may still be iterating devices_ when the service thread shuts the bus down. It stops by
     // itself (update_rt() throws once the state is no longer Activated/Operational); the vector is destroyed with
@@ -597,31 +590,16 @@ struct EthercatBus::BackendImpl
     }
   }
 
-  bool has_device(const DeviceId device_id) const
-  {
-    return std::find_if(devices_.begin(), devices_.end(),
-                        [&](const auto& d) { return d->get_device_id() == device_id; }) != devices_.end();
-  }
-
   /**
    * @brief check if the specific device has been found on the bus
    * @note this is different to "has_device" which checks if we handle a specific device
    */
-  bool has_device_on_bus(const DeviceId id) const
+  bool has_device_on_bus(const DeviceId id) const override
   {
     return id > 0 && id <= get_device_count();
   }
 
-  std::optional<std::chrono::nanoseconds> update_rt()
-  {
-    if (get_bus_state() != BusState::Activated && get_bus_state() != BusState::Operational) {
-      throw BackendError("The bus object can only be spun in 'Activated' or 'Operational' state", Backend::SOEM);
-    }
-    // Perform the actual pdo read/write actions, the function return the dc_correction factor for the update rate
-    return internal_pdo_update();
-  }
-
-  bool update_service()
+  bool update_service() override
   {
     if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown ||
         get_bus_state() == BusState::ShuttingDown) {
@@ -630,7 +608,7 @@ struct EthercatBus::BackendImpl
     return internal_service_update();
   }
 
-  std::vector<SDOEntry> read_od_from_device(const DeviceId device_id, bool full_read)
+  std::vector<SDOEntry> read_od_from_device(const DeviceId device_id, bool full_read) override
   {
     require_accessible("object dictionary reads");
     require_device_on_bus(device_id);
@@ -642,7 +620,7 @@ struct EthercatBus::BackendImpl
     // SOEM's error list is a ring that overwrites its oldest entries: drain it on every exit and inside the loops
     struct DrainGuard
     {
-      BackendImpl& self;
+      SoemBackend& self;
 
       ~DrainGuard()
       {
@@ -715,7 +693,7 @@ struct EthercatBus::BackendImpl
     return result;
   }
 
-  std::vector<DeviceInfo> scan()
+  std::vector<DeviceInfo> scan() override
   {
     std::vector<DeviceInfo> result;
     if (get_bus_state() == BusState::PreInit) {
@@ -733,7 +711,7 @@ struct EthercatBus::BackendImpl
     return result;
   }
 
-  DeviceInfo scan(const DeviceId device_id)
+  DeviceInfo scan(const DeviceId device_id) override
   {
     if (get_bus_state() == BusState::PreInit) {
       throw BackendError("Need to initialize bus first for a scan", Backend::SOEM);
@@ -749,7 +727,7 @@ struct EthercatBus::BackendImpl
                        .has_dc = static_cast<bool>(context_.ecatSlavelist_[device_id].hasdc) };
   }
 
-  void read_rx_pdo(const DeviceId device_id, std::span<uint8_t> data) const
+  void read_rx_pdo(const DeviceId device_id, std::span<uint8_t> data) const override
   {
     if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Initialized) {
       throw BackendError("Cannot access pdo for device - pdo needs to be configured first");
@@ -767,7 +745,7 @@ struct EthercatBus::BackendImpl
     std::memcpy(data.data(), context_.ecatSlavelist_[device_id].outputs, size);
   }
 
-  void write_rx_pdo(const DeviceId device_id, std::span<const uint8_t> data)
+  void write_rx_pdo(const DeviceId device_id, std::span<const uint8_t> data) override
   {
     if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Initialized) {
       throw BackendError("Cannot access pdo for device - pdo needs to be configured first");
@@ -785,7 +763,7 @@ struct EthercatBus::BackendImpl
     std::memcpy(context_.ecatSlavelist_[device_id].outputs, data.data(), size);
   }
 
-  void read_tx_pdo(const DeviceId device_id, std::span<uint8_t> data) const
+  void read_tx_pdo(const DeviceId device_id, std::span<uint8_t> data) const override
   {
     if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Initialized) {
       throw BackendError("Cannot access pdo for device - pdo needs to be configured first");
@@ -803,7 +781,8 @@ struct EthercatBus::BackendImpl
     std::memcpy(data.data(), context_.ecatSlavelist_[device_id].inputs, size);
   }
 
-  FoEWriteResult foe_write(const DeviceId device_id, const std::string& file_name, std::span<const uint8_t> data)
+  FoEWriteResult foe_write(const DeviceId device_id, const std::string& file_name,
+                           std::span<const uint8_t> data) override
   {
     std::lock_guard<std::mutex> lock(mailbox_mutex_);
     // Only on an initialized bus and on devices that are actually on the bus
@@ -831,7 +810,7 @@ struct EthercatBus::BackendImpl
                            .mailbox_diagnostics = event };
   }
 
-  FoEReadValue foe_read(const DeviceId device_id, const std::string& file_name, std::span<uint8_t> buffer)
+  FoEReadValue foe_read(const DeviceId device_id, const std::string& file_name, std::span<uint8_t> buffer) override
   {
     std::lock_guard<std::mutex> lock(mailbox_mutex_);
     // Only on an initialized bus and on devices that are actually on the bus
@@ -862,6 +841,35 @@ struct EthercatBus::BackendImpl
                                        .packet_number = outcome.packet_number,
                                        .mailbox_diagnostics = event },
                         std::span(buffer.data(), outcome.bytes_transferred));
+  }
+
+  bool change_device_state(const DeviceId device_id, const EthercatDeviceState target_state, bool blocking) override
+  {
+    // Convert into soem internal type
+    const auto soem_state = map_to_soem_device_state(target_state);
+    if (device_id != 0 && !has_device_on_bus(device_id)) {
+      logging::warning(logger_) << "Cannot change device target state - device not on bus: " << device_id;
+      return false;
+    }
+    // The timeout depends on the transition, so the current state is needed
+    update_device_states();
+    const auto timeout = transition_timeout(params_, get_device_state(device_id), soem_state);
+    // Request the state change
+    bool res = set_device_target_state(device_id, soem_state);
+    if (!res) {
+      logging::warning(logger_) << "Failed to set desired target state (" << target_state << ")"
+                                << "for device: " << device_id;
+    }
+    // Handle the case that the user does not want to block or that the set command failed
+    if (!blocking || !res) {
+      return res;
+    }
+
+    const bool success = wait_for_device_target_state(device_id, soem_state, timeout);
+    if (!success) {
+      log_state_change_failure(device_id, soem_state);
+    }
+    return success;
   }
 
   bool set_device_target_state(const DeviceId device_id, ec_state target_state)
@@ -999,10 +1007,18 @@ struct EthercatBus::BackendImpl
     return true;
   }
 
+  [[noreturn]] static void throw_initialization_failure(const TransitionOutcome outcome, const std::string& state)
+  {
+    if (outcome == TransitionOutcome::Refused) {
+      throw TransitionRefused("Devices refused the '" + state + "' state - aborting initialization", Backend::SOEM);
+    }
+    throw TransitionTimeout("Devices did not reach '" + state + "' state - aborting initialization", Backend::SOEM);
+  }
+
   // Waits until every device in `ids` is in `target_state` without the Error Flag, or has refused the request, or
-  // stopped answering, or the deadline passed. Call with state_mutex_ held. True only if all reached it.
-  bool wait_for_states_locked(const std::vector<DeviceId>& ids, const ec_state target_state,
-                              const std::chrono::milliseconds timeout)
+  // stopped answering, or the deadline passed. Call with state_mutex_ held.
+  TransitionOutcome wait_for_states_locked(const std::vector<DeviceId>& ids, const ec_state target_state,
+                                           const std::chrono::milliseconds timeout)
   {
     constexpr int max_failed_reads = 50;  // consecutive reads without an answer before a device is given up
 
@@ -1013,12 +1029,13 @@ struct EthercatBus::BackendImpl
       int failed_reads;
       bool done;
       bool reached;
+      bool refused;
     };
 
     std::vector<Entry> entries;
     for (const auto id : ids) {
       const auto& slave = context_.ecatSlavelist_[id];
-      entries.push_back(Entry{ id, RefusalWatch{ slave.state, slave.ALstatuscode }, 0, false, false });
+      entries.push_back(Entry{ id, RefusalWatch{ slave.state, slave.ALstatuscode }, 0, false, false, false });
     }
     const auto deadline = HighPrecisionClock::now() + timeout;
     do {
@@ -1041,6 +1058,7 @@ struct EthercatBus::BackendImpl
             last_acknowledged_al_status_codes_[entry.id] = 0;
           } else if (entry.watch.refused(slave.state, slave.ALstatuscode)) {
             entry.done = true;
+            entry.refused = true;
           }
         }
         all_done = all_done && entry.done;
@@ -1050,7 +1068,12 @@ struct EthercatBus::BackendImpl
       }
       std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
     } while (HighPrecisionClock::now() < deadline);
-    return std::all_of(entries.begin(), entries.end(), [](const Entry& e) { return e.reached; });
+    if (std::all_of(entries.begin(), entries.end(), [](const Entry& e) { return e.reached; })) {
+      return TransitionOutcome::Reached;
+    }
+    return std::any_of(entries.begin(), entries.end(), [](const Entry& e) { return e.refused; }) ?
+               TransitionOutcome::Refused :
+               TransitionOutcome::TimedOut;
   }
 
   bool wait_for_device_target_state(const DeviceId device_id, ec_state target_state,
@@ -1062,10 +1085,11 @@ struct EthercatBus::BackendImpl
       const auto timeout_us = static_cast<int>(std::chrono::microseconds(timeout).count());
       return ecx_statecheck(&context_.context, 0, target_state, timeout_us) == target_state;
     }
-    return wait_for_states_locked({ device_id }, target_state, timeout);
+    return wait_for_states_locked({ device_id }, target_state, timeout) == TransitionOutcome::Reached;
   }
 
-  bool wait_for_all_devices_target_state(const ec_state target_state, const std::chrono::milliseconds timeout)
+  TransitionOutcome wait_for_all_devices_target_state(const ec_state target_state,
+                                                      const std::chrono::milliseconds timeout)
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     std::vector<DeviceId> ids;
@@ -1091,7 +1115,7 @@ struct EthercatBus::BackendImpl
   }
 
   RegisterReadResult read_register_untyped(std::span<uint8_t> data, const DeviceId device_id,
-                                           const RegisterAddress address)
+                                           const RegisterAddress address) override
   {
     // Only on an initialized bus and on devices that are actually on the bus
     require_accessible("register operations");
@@ -1113,7 +1137,7 @@ struct EthercatBus::BackendImpl
   }
 
   RegisterWriteResult write_register_untyped(std::span<const uint8_t> data, const DeviceId device_id,
-                                             const RegisterAddress address)
+                                             const RegisterAddress address) override
   {
     // Only on an initialized bus and on devices that are actually on the bus
     require_accessible("register operations");
@@ -1128,7 +1152,7 @@ struct EthercatBus::BackendImpl
   }
 
   EepromReadResult read_eeprom_untyped(std::span<uint8_t> data, const DeviceId device_id,
-                                       const EepromWordAddress word_address)
+                                       const EepromWordAddress word_address) override
   {
     // Only on an initialized bus and on devices that are actually on the bus
     require_accessible("eeprom operations");
@@ -1188,7 +1212,7 @@ struct EthercatBus::BackendImpl
     return EepromReadResult{ .success = success, .actual_size_read = bytes_read, .data = data.first(bytes_read) };
   }
 
-  DiagnosticsSnapshot diagnostics(bool force_update)
+  DiagnosticsSnapshot diagnostics(bool force_update) override
   {
     if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown) {
       throw BackendError("Cannot access 'BusDiagnostics' on a not initialized bus", Backend::SOEM);
@@ -1227,7 +1251,7 @@ struct EthercatBus::BackendImpl
     return snapshot;
   }
 
-  std::vector<MailboxEvent> pop_mailbox_events()
+  std::vector<MailboxEvent> pop_mailbox_events() override
   {
     std::vector<MailboxEvent> queued;
     std::lock_guard<std::mutex> lock(mailbox_status_mutex_);
@@ -1235,12 +1259,57 @@ struct EthercatBus::BackendImpl
     return queued;
   }
 
-private:
-  // Parameterization
-  const Parameters params_;
-  // Reference for dispatching several methods
-  EthercatBus* owner_{ nullptr };
+  BusState get_bus_state() const override
+  {
+    return state_;
+  }
 
+  ProcessDataCycle exchange_process_data() override
+  {
+    ProcessDataCycle cycle{};
+    const auto now = HighPrecisionClock::now();
+    // Stored outside the lock block so that the diagnostics can access it
+    int wkc{ 0 };
+    int expected_wkc{ 0 };
+
+    {
+      std::lock_guard<PriorityInheritingMutex> lock(pdo_update_mutex_);
+      if (ecx_send_processdata(&context_.context) <= 0) {
+        logging::error(send_failure_throttle_, now, logger_, "Failed to send process data");
+      }
+      wkc = ecx_receive_processdata(&context_.context, pdo_receive_timeout_us_);
+      // EC_NOFRAME is -1: no frame arrived at all (WKC 0 means frames arrived but no slave answered)
+      // Devices keep their last inputs and their old tx_pdo_last_read_time_ if no frame arrived
+      // activate() awaits SafeOp, from where every device delivers its inputs
+      cycle.inputs_valid = (wkc != EC_NOFRAME);
+
+      expected_wkc = context_.context.grouplist[0].outputsWKC * 2 + context_.context.grouplist[0].inputsWKC;
+      cycle.valid = process_data_valid(wkc, expected_wkc);
+      if (!cycle.valid) {
+        logging::warning(low_wkc_throttle_, now, logger_, "{} Working counter mismatch (pdo): {} expected wkc: {}",
+                         params_.interface, wkc, expected_wkc);
+      }
+      // Run DC clock pi controller to calculate a correction factor which then can be used by executor to shift the
+      // update rate
+      if (params_.dc_enabled && context_.ecatSlavelist_[0].hasdc) {
+        const std::chrono::nanoseconds dc_time{ context_.ecatDcTime_ };
+        // DCtime grows every cycle. It stays unchanged when the frame carrying it was lost (SOEM change), and
+        // a stale value would wind up the controller's integral. The WKC is not used: a drive that is gone
+        // lowers it permanently while the reference clock is still received.
+        if (dc_time != last_dc_time_) {
+          cycle.dc_correction = dc_sync_.update(dc_time);
+          last_dc_time_ = dc_time;
+        }
+      }
+    }
+
+    if (is_diagnostics_enabled(params_.diagnostics.pdo_diagnostics)) {
+      count_pdo_frame(wkc, expected_wkc);
+    }
+    return cycle;
+  }
+
+private:
   // Ethercat context and bus state tracking
   EthercatContext context_;
   // Memory where SOEM will store its pdos aftwards
@@ -1251,9 +1320,6 @@ private:
   std::optional<HighPrecisionTimeStamp> activation_start_tp_{};
   std::optional<HighPrecisionTimeStamp> last_mailbox_poll_tp_{};
   std::optional<HighPrecisionTimeStamp> last_esc_diagnostics_tp_{};
-
-  // Device management
-  std::vector<std::shared_ptr<EthercatDevice>> devices_;
 
   // Everything update thread related
   mutable PriorityInheritingMutex pdo_update_mutex_;
@@ -1314,68 +1380,6 @@ private:
   {
     logging::info(logger_) << "Bus transitioning into state: " << state;
     state_ = state;
-  }
-
-  BusState get_bus_state() const
-  {
-    return state_;
-  }
-
-  std::optional<std::chrono::nanoseconds> internal_pdo_update()
-  {
-    std::optional<std::chrono::nanoseconds> update_rate_correction_factor{ std::nullopt };
-    // Obtain the current timestamp we stamp on the read /write times
-    const auto now = HighPrecisionClock::now();
-    // Take the latest tx pdo state from every device
-    for (auto& device : devices_) {
-      owner_->dispatch_device_update_write(*device, now);
-    }
-
-    // Stored outside the lock block so that the diagnostics can access it
-    int wkc{ 0 };
-    int expected_wkc{ 0 };
-    bool frame_received{ false };
-
-    {  // Important to lock after update_write(), otherwise update_write will deadlock
-      std::lock_guard<PriorityInheritingMutex> lock(pdo_update_mutex_);
-      if (ecx_send_processdata(&context_.context) <= 0) {
-        logging::error(send_failure_throttle_, now, logger_, "Failed to send process data");
-      }
-      wkc = ecx_receive_processdata(&context_.context, pdo_receive_timeout_us_);
-      // EC_NOFRAME is -1: no frame arrived at all (WKC 0 means frames arrived but no slave answered)
-      frame_received = (wkc != EC_NOFRAME);
-
-      expected_wkc = context_.context.grouplist[0].outputsWKC * 2 + context_.context.grouplist[0].inputsWKC;
-      if (wkc < expected_wkc) {
-        logging::warning(low_wkc_throttle_, now, logger_, "{} Working counter too low (pdo): {} expected wkc: {}",
-                         params_.interface, wkc, expected_wkc);
-      }
-      // Run DC clock pi controller to calculate a correction factor which then can be used by executor to shift the
-      // update rate
-      if (params_.dc_enabled && context_.ecatSlavelist_[0].hasdc) {
-        const std::chrono::nanoseconds dc_time{ context_.ecatDcTime_ };
-        // DCtime grows every cycle. It stays unchanged when the frame carrying it was lost (SOEM change), and
-        // a stale value would wind up the controller's integral. The WKC is not used: a drive that is gone
-        // lowers it permanently while the reference clock is still received.
-        if (dc_time != last_dc_time_) {
-          update_rate_correction_factor = dc_sync_.update(dc_time);
-          last_dc_time_ = dc_time;
-        }
-      }
-    }  // Important to unlock here, otherwise update_read() will deadlock
-
-    // Update the pdo state of every device
-    // Devices keep their last inputs and their old tx_pdo_last_read_time_ if no frame arrived
-    if (frame_received) {
-      for (auto& device : devices_) {
-        owner_->dispatch_device_update_read(*device, now);
-      }
-    }
-
-    if (is_diagnostics_enabled(params_.diagnostics.pdo_diagnostics)) {
-      count_pdo_frame(wkc, expected_wkc);
-    }
-    return update_rate_correction_factor;
   }
 
   bool internal_service_update()
@@ -1843,354 +1847,9 @@ private:
   }
 };
 
-// Pimpl - redirections
-EthercatBus::EthercatBus(const Parameters& params) : logger_(logging::get_logger("EthercatBus"))
+std::unique_ptr<EthercatBus::BackendImpl> make_soem_backend(const EthercatBus::Parameters& params, EthercatBus* owner)
 {
-  // NOTE we pass a pointer to ourself on purpose to the backend as this is the best way to
-  // dispatch calls to the actual ethercat device classes
-  impl_ = std::make_unique<EthercatBus::BackendImpl>(params, this);
+  return std::make_unique<SoemBackend>(params, owner);
 }
 
-EthercatBus::~EthercatBus()
-{
-  for (auto& device : impl_->get_devices()) {
-    device->clear_bus();
-  }
-}
-
-int EthercatBus::initialize()
-{
-  return impl_->initialize();
-}
-
-EthercatDevicePtr EthercatBus::acquire_device(const DeviceId device_id)
-{
-  return impl_->acquire_device(device_id);
-}
-
-std::optional<std::chrono::nanoseconds> EthercatBus::update_rt()
-{
-  return impl_->update_rt();
-}
-
-bool EthercatBus::update_service()
-{
-  return impl_->update_service();
-}
-
-const EthercatBus::Parameters& EthercatBus::get_parameters() const
-{
-  return impl_->get_parameters();
-}
-
-bool EthercatBus::has_device(const DeviceId device_id) const
-{
-  return impl_->has_device(device_id);
-}
-
-bool EthercatBus::has_device_on_bus(const DeviceId device_id) const
-{
-  return impl_->has_device_on_bus(device_id);
-}
-
-SDOReadResult EthercatBus::read_sdo_untyped(std::span<uint8_t> data, const DeviceId device_id, const SDOIndex index,
-                                            const SDOSubIndex sub_index, bool check_size)
-{
-  return impl_->read_sdo_untyped(data, device_id, index, sub_index, check_size);
-}
-
-void EthercatBus::read_sdo_untyped(std::span<uint8_t> data, const DeviceId device_id, const SDOIndex index,
-                                   const SDOSubIndex sub_index, const SDOReadCallback& cb, bool check_size)
-{
-  impl_->read_sdo_untyped_async(cb, data, device_id, index, sub_index, check_size);
-}
-
-SDOWriteResult EthercatBus::write_sdo_untyped(std::span<const uint8_t> data, const DeviceId device_id,
-                                              const SDOIndex index, const SDOSubIndex sub_index)
-{
-  return impl_->write_sdo_untyped(data, device_id, index, sub_index);
-}
-
-void EthercatBus::write_sdo_untyped(std::span<const uint8_t> data, const DeviceId device_id, const SDOIndex index,
-                                    const SDOSubIndex sub_index, const SDOWriteCallback& cb)
-{
-  impl_->write_sdo_untyped_async(cb, data, device_id, index, sub_index);
-}
-
-ObjectDictionary EthercatBus::read_od(const DeviceId device_id, bool full_read)
-{
-  return ObjectDictionary{ impl_->read_od_from_device(device_id, full_read) };
-}
-
-std::vector<DeviceInfo> EthercatBus::scan()
-{
-  return impl_->scan();
-}
-
-void EthercatBus::startup()
-{
-  impl_->startup();
-}
-
-void EthercatBus::activate()
-{
-  impl_->activate();
-}
-
-void EthercatBus::shutdown()
-{
-  impl_->shutdown();
-}
-
-std::vector<std::string> EthercatBus::list_interfaces()
-{
-  ec_adaptert* adapter = nullptr;
-
-  adapter = ec_find_adapters();
-  if (!adapter)
-    throw BackendError("Error calling ec_find_adapters", Backend::SOEM);
-
-  std::vector<std::string> result;
-
-  auto iter = adapter;
-  while (iter != nullptr) {
-    result.push_back(iter->name);
-    iter = iter->next;
-  }
-
-  ec_free_adapters(adapter);
-  return result;
-}
-
-Backend EthercatBus::used_backend()
-{
-  return Backend::SOEM;
-}
-
-DeviceInfo EthercatBus::scan(const DeviceId device_id)
-{
-  return impl_->scan(device_id);
-}
-
-void EthercatBus::read_rx_pdo(const DeviceId device_id, std::span<uint8_t> data) const
-{
-  impl_->read_rx_pdo(device_id, data);
-}
-
-void EthercatBus::write_rx_pdo(const DeviceId device_id, std::span<const uint8_t> data)
-{
-  impl_->write_rx_pdo(device_id, data);
-}
-
-void EthercatBus::read_tx_pdo(const DeviceId device_id, std::span<uint8_t> data) const
-{
-  impl_->read_tx_pdo(device_id, data);
-}
-
-template <SDOValueType T>
-SDOReadValue<T> EthercatBus::sdo_read(const DeviceId device_id, const SDOIndex index, const SDOSubIndex sub_index)
-{
-  static_assert(!std::is_same_v<T, std::string>);
-  // This is the actual data instance we use
-  T data{};
-  // And this is just a safe representation (pointer + size) to it
-  std::span<uint8_t> buffer(reinterpret_cast<uint8_t*>(&data), sizeof(T));
-
-  const auto result = read_sdo_untyped(buffer, device_id, index, sub_index);
-  // Read was not successful
-  if (!result) {
-    return SDOReadValue<T>(result);
-  }
-  return SDOReadValue<T>(result, data);
-}
-
-template <>
-SDOReadValue<std::string> EthercatBus::sdo_read<std::string>(const DeviceId device_id, const SDOIndex index,
-                                                             const SDOSubIndex sub_index)
-{
-  // Create a buffer of the maximum possible string length
-  std::vector<char> data(maximum_visible_string_size, 0);
-  // Create a uint8_t span representation of it
-  std::span<uint8_t> buffer(reinterpret_cast<uint8_t*>(data.data()), data.size());
-  const auto result =
-      read_sdo_untyped(buffer, device_id, index, sub_index, false /*do not perform size check for string reads*/);
-  if (!result) {
-    // Something during the read failed
-    return SDOReadValue<std::string>(result);
-  }
-
-  // Create an std::string out of it
-  const std::string_view raw{ data.data(), std::min<std::size_t>(result.actual_size_read, data.size()) };
-  const auto text = raw.substr(0, raw.find('\0'));
-  return SDOReadValue<std::string>(result, std::string(text));
-}
-
-template SDOReadValue<bool> EthercatBus::sdo_read<bool>(DeviceId, SDOIndex, SDOSubIndex);
-template SDOReadValue<uint8_t> EthercatBus::sdo_read<uint8_t>(DeviceId, SDOIndex, SDOSubIndex);
-template SDOReadValue<int8_t> EthercatBus::sdo_read<int8_t>(DeviceId, SDOIndex, SDOSubIndex);
-template SDOReadValue<uint16_t> EthercatBus::sdo_read<uint16_t>(DeviceId, SDOIndex, SDOSubIndex);
-template SDOReadValue<int16_t> EthercatBus::sdo_read<int16_t>(DeviceId, SDOIndex, SDOSubIndex);
-template SDOReadValue<uint32_t> EthercatBus::sdo_read<uint32_t>(DeviceId, SDOIndex, SDOSubIndex);
-template SDOReadValue<int32_t> EthercatBus::sdo_read<int32_t>(DeviceId, SDOIndex, SDOSubIndex);
-template SDOReadValue<uint64_t> EthercatBus::sdo_read<uint64_t>(DeviceId, SDOIndex, SDOSubIndex);
-template SDOReadValue<int64_t> EthercatBus::sdo_read<int64_t>(DeviceId, SDOIndex, SDOSubIndex);
-template SDOReadValue<float> EthercatBus::sdo_read<float>(DeviceId, SDOIndex, SDOSubIndex);
-template SDOReadValue<double> EthercatBus::sdo_read<double>(DeviceId, SDOIndex, SDOSubIndex);
-
-template <SDOValueType T>
-SDOWriteResult EthercatBus::sdo_write(const DeviceId device_id, const T value, const SDOIndex index,
-                                      const SDOSubIndex sub_index)
-{
-  // Call by value makes this function safer in case the call needs to be queued
-  std::span<const uint8_t> data(reinterpret_cast<const uint8_t*>(&value), sizeof(T));
-  return write_sdo_untyped(data, device_id, index, sub_index);
-}
-
-template <>
-SDOWriteResult EthercatBus::sdo_write<std::string>(const DeviceId device_id, const std::string value,
-                                                   const SDOIndex index, const SDOSubIndex sub_index)
-{
-  // Call by value makes this function safer in case the call needs to be queued
-  std::span<const uint8_t> data(reinterpret_cast<const uint8_t*>(value.data()), value.size());
-  return write_sdo_untyped(data, device_id, index, sub_index);
-}
-
-template SDOWriteResult EthercatBus::sdo_write<bool>(DeviceId, const bool, SDOIndex, SDOSubIndex);
-template SDOWriteResult EthercatBus::sdo_write<uint8_t>(DeviceId, const uint8_t, SDOIndex, SDOSubIndex);
-template SDOWriteResult EthercatBus::sdo_write<int8_t>(DeviceId, const int8_t, SDOIndex, SDOSubIndex);
-template SDOWriteResult EthercatBus::sdo_write<uint16_t>(DeviceId, const uint16_t, SDOIndex, SDOSubIndex);
-template SDOWriteResult EthercatBus::sdo_write<int16_t>(DeviceId, const int16_t, SDOIndex, SDOSubIndex);
-template SDOWriteResult EthercatBus::sdo_write<uint32_t>(DeviceId, const uint32_t, SDOIndex, SDOSubIndex);
-template SDOWriteResult EthercatBus::sdo_write<int32_t>(DeviceId, const int32_t, SDOIndex, SDOSubIndex);
-template SDOWriteResult EthercatBus::sdo_write<uint64_t>(DeviceId, const uint64_t, SDOIndex, SDOSubIndex);
-template SDOWriteResult EthercatBus::sdo_write<int64_t>(DeviceId, const int64_t, SDOIndex, SDOSubIndex);
-template SDOWriteResult EthercatBus::sdo_write<float>(DeviceId, const float, SDOIndex, SDOSubIndex);
-template SDOWriteResult EthercatBus::sdo_write<double>(DeviceId, const double, SDOIndex, SDOSubIndex);
-
-FoEWriteResult EthercatBus::foe_write(const DeviceId device_id, const std::string& file_name,
-                                      std::span<const uint8_t> data)
-{
-  return impl_->foe_write(device_id, file_name, data);
-}
-
-FoEReadValue EthercatBus::foe_read(const DeviceId device_id, const std::string& file_name, std::span<uint8_t> buffer)
-{
-  return impl_->foe_read(device_id, file_name, buffer);
-}
-
-bool EthercatBus::change_device_state(const DeviceId device_id, const EthercatDeviceState target_state, bool blocking)
-{
-  // Convert into soem internal type
-  const auto soem_state = map_to_soem_device_state(target_state);
-  if (device_id != 0 && !impl_->has_device_on_bus(device_id)) {
-    logging::warning(logger_) << "Cannot change device target state - device not on bus: " << device_id;
-    return false;
-  }
-  // The timeout depends on the transition, so the current state is needed
-  impl_->update_device_states();
-  const auto timeout = transition_timeout(impl_->get_parameters(), impl_->get_device_state(device_id), soem_state);
-  // Request the state change
-  bool res = impl_->set_device_target_state(device_id, soem_state);
-  if (!res) {
-    logging::warning(logger_) << "Failed to set desired target state (" << target_state << ")"
-                              << "for device: " << device_id;
-  }
-  // Handle the case that the user does not want to block or that the set command failed
-  if (!blocking || !res) {
-    return res;
-  }
-
-  const bool success = impl_->wait_for_device_target_state(device_id, soem_state, timeout);
-  if (!success) {
-    impl_->log_state_change_failure(device_id, soem_state);
-  }
-  return success;
-}
-
-RegisterReadResult EthercatBus::read_register_untyped(std::span<uint8_t> data, const DeviceId device_id,
-                                                      const RegisterAddress address)
-{
-  return impl_->read_register_untyped(data, device_id, address);
-}
-
-RegisterWriteResult EthercatBus::write_register_untyped(std::span<const uint8_t> data, const DeviceId device_id,
-                                                        const RegisterAddress address)
-{
-  return impl_->write_register_untyped(data, device_id, address);
-}
-
-EepromReadResult EthercatBus::read_eeprom_untyped(std::span<uint8_t> data, const DeviceId device_id,
-                                                  const EepromWordAddress word_address)
-{
-  return impl_->read_eeprom_untyped(data, device_id, word_address);
-}
-
-template <EthercatValueType T>
-RegisterReadValue<T> EthercatBus::register_read(const DeviceId device_id, const RegisterAddress address)
-{
-  // This is the actual data instance we use
-  T data{};
-  // And this is just a safe representation (pointer + size) to it
-  std::span<uint8_t> buffer(reinterpret_cast<uint8_t*>(&data), sizeof(T));
-
-  const auto result = read_register_untyped(buffer, device_id, address);
-  if (!result) {
-    return RegisterReadValue<T>(result);
-  }
-  return RegisterReadValue<T>(result, data);
-}
-
-template RegisterReadValue<bool> EthercatBus::register_read<bool>(DeviceId, RegisterAddress);
-template RegisterReadValue<uint8_t> EthercatBus::register_read<uint8_t>(DeviceId, RegisterAddress);
-template RegisterReadValue<int8_t> EthercatBus::register_read<int8_t>(DeviceId, RegisterAddress);
-template RegisterReadValue<uint16_t> EthercatBus::register_read<uint16_t>(DeviceId, RegisterAddress);
-template RegisterReadValue<int16_t> EthercatBus::register_read<int16_t>(DeviceId, RegisterAddress);
-template RegisterReadValue<uint32_t> EthercatBus::register_read<uint32_t>(DeviceId, RegisterAddress);
-template RegisterReadValue<int32_t> EthercatBus::register_read<int32_t>(DeviceId, RegisterAddress);
-template RegisterReadValue<uint64_t> EthercatBus::register_read<uint64_t>(DeviceId, RegisterAddress);
-template RegisterReadValue<int64_t> EthercatBus::register_read<int64_t>(DeviceId, RegisterAddress);
-template RegisterReadValue<float> EthercatBus::register_read<float>(DeviceId, RegisterAddress);
-template RegisterReadValue<double> EthercatBus::register_read<double>(DeviceId, RegisterAddress);
-
-template <EthercatValueType T>
-RegisterWriteResult EthercatBus::register_write(const DeviceId device_id, const RegisterAddress address, const T data)
-{
-  // Call by value makes this function safer in case the call needs to be queued
-  std::span<const uint8_t> data_wrap(reinterpret_cast<const uint8_t*>(&data), sizeof(T));
-  return write_register_untyped(data_wrap, device_id, address);
-}
-
-template RegisterWriteResult EthercatBus::register_write<bool>(DeviceId, RegisterAddress, const bool);
-template RegisterWriteResult EthercatBus::register_write<uint8_t>(DeviceId, RegisterAddress, const uint8_t);
-template RegisterWriteResult EthercatBus::register_write<int8_t>(DeviceId, RegisterAddress, const int8_t);
-template RegisterWriteResult EthercatBus::register_write<uint16_t>(DeviceId, RegisterAddress, const uint16_t);
-template RegisterWriteResult EthercatBus::register_write<int16_t>(DeviceId, RegisterAddress, const int16_t);
-template RegisterWriteResult EthercatBus::register_write<uint32_t>(DeviceId, RegisterAddress, const uint32_t);
-template RegisterWriteResult EthercatBus::register_write<int32_t>(DeviceId, RegisterAddress, const int32_t);
-template RegisterWriteResult EthercatBus::register_write<uint64_t>(DeviceId, RegisterAddress, const uint64_t);
-template RegisterWriteResult EthercatBus::register_write<int64_t>(DeviceId, RegisterAddress, const int64_t);
-template RegisterWriteResult EthercatBus::register_write<float>(DeviceId, RegisterAddress, const float);
-template RegisterWriteResult EthercatBus::register_write<double>(DeviceId, RegisterAddress, const double);
-
-DiagnosticsSnapshot EthercatBus::diagnostics(bool force_update)
-{
-  return impl_->diagnostics(force_update);
-}
-
-std::vector<MailboxEvent> EthercatBus::pop_mailbox_events()
-{
-  return impl_->pop_mailbox_events();
-}
-
-// Dispatch functions into a specific ethercat device
-void EthercatBus::dispatch_device_update_write(EthercatDevice& device, const HighPrecisionTimeStamp& tp)
-{
-  device.update_write(tp);
-}
-
-void EthercatBus::dispatch_device_update_read(EthercatDevice& device, const HighPrecisionTimeStamp& tp)
-{
-  device.update_read(tp);
-}
-
-}  // namespace duatic::ecat_interface
+}  // namespace duatic::ecat_interface::internal::soem

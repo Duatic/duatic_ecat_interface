@@ -108,6 +108,34 @@ public:
   }
 };
 
+/// No device answered on the bus
+class NoDevicesFound : public BackendError
+{
+public:
+  using BackendError::BackendError;
+};
+
+/// Devices did not reach a requested state within its timeout, or the master had not finished scanning the bus
+class TransitionTimeout : public BackendError
+{
+public:
+  using BackendError::BackendError;
+};
+
+/// A device refused a requested state transition (Error Flag set), repeating the request does not help
+class TransitionRefused : public BackendError
+{
+public:
+  using BackendError::BackendError;
+};
+
+/// Another application holds the master
+class MasterInUse : public BackendError
+{
+public:
+  using BackendError::BackendError;
+};
+
 class DeviceConfigurationError : public EthercatError
 {
 public:

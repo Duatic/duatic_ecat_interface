@@ -75,6 +75,7 @@ struct DiagnosticsOptions
   // Every poll puts mailbox frames on the wire between the cyclic process data frames and delays the frame behind
   // them by their wire time (estimate, unmeasured: about 20-30 us for 256 bytes at 100 Mbit). A coarser interval, the
   // esc diagnostics settings below and 1 Gbit links reduce this jitter.
+  // With the EtherLab backend a poll only pops the emergencies its master collected, it sends no frames.
   std::chrono::milliseconds mailbox_poll_interval{ 100 };
   // Diagnostics related to esc (this is mostly tracking state changes of an esc)
   DiagnosticsLevel esc_diagnostics{ DiagnosticsLevel::Off };
@@ -218,8 +219,9 @@ struct ESCStatus
 // than from any single slave's ESC.
 struct BusStatus
 {
-  // Link state of the master's own network interface (nic::is_up(): up with a carrier per
-  // SIOCGIFFLAGS, so a pulled cable reads as down). Distinct from any slave's
+  // Link state of the master's own network interface. SOEM: nic::is_up(), up with a carrier per
+  // SIOCGIFFLAGS, so a pulled cable reads as down. EtherLab: the master's link_up from
+  // ecrt_master_state(). Distinct from any slave's
   // ESCPortHealth::link_up. Captured once at initialize(), then refreshed every service-thread
   // tick (~every service_thread_period, 2 ms by default) for as long as a SingleBusExecutor
   // is spinning - a cable pulled mid-run will show up here within about one tick. If no executor
@@ -244,6 +246,17 @@ struct BusStatus
   // Cumulative number of cycles where the returned working counter did
   // not match the expected value for the process data exchanged.
   uint64_t wkc_mismatches = 0;
+
+  // Cumulative number of process data cycles with invalid inputs (working counter mismatch, lost frame), counted
+  // independent of pdo_diagnostics. Once the bus is operational their inputs never reach the devices
+  uint64_t invalid_cycles = 0;
+
+  // Invalid cycles in a row while the bus is operational, reset by a valid cycle
+  uint64_t consecutive_invalid_cycles = 0;
+
+  // More than EthercatBus::Parameters::max_consecutive_invalid_cycles cycles in a row were invalid, cleared by the next
+  // valid cycle. EthercatBus::update_rt() throws while it is set
+  bool process_data_fault = false;
 };
 
 // Cumulative mailbox event counters (CoE/FoE/SoE aborts, timeouts, emergencies), accumulated for

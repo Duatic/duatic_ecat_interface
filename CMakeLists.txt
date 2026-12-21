@@ -5,9 +5,10 @@ project(duatic_ecat_interface)
 find_package(ament_cmake REQUIRED)
 find_package(ament_cmake_ros REQUIRED)
 
+option(DUATIC_ECAT_WITH_ETHERLAB "Build the EtherLab backend, needs etherlab_master_vendor" OFF)
+
 set(PACKAGE_DEPENDENCIES
   soem_vendor
-  #etherlab_master_vendor
   duatic_message_logger
 )
 
@@ -17,6 +18,8 @@ endforeach()
 
 
 add_library(duatic_ecat_interface
+  src/ethercat_bus.cpp
+  src/backend_factory.cpp
   src/internal/soem/soem_backend.cpp
   src/internal/soem/foe.cpp
   src/internal/soem/esc_registers.cpp
@@ -52,6 +55,14 @@ target_compile_options(duatic_ecat_interface PRIVATE
   -Wswitch-enum
   -Wlogical-op
 )
+
+if(DUATIC_ECAT_WITH_ETHERLAB)
+  find_package(etherlab_master_vendor REQUIRED)
+  target_sources(duatic_ecat_interface PRIVATE src/internal/etherlab/etherlab_backend.cpp)
+  target_link_libraries(duatic_ecat_interface etherlab_master_vendor::etherlab_master_vendor)
+  target_compile_definitions(duatic_ecat_interface PRIVATE DUATIC_ECAT_WITH_ETHERLAB)
+  ament_export_dependencies(etherlab_master_vendor)
+endif()
 
 # Causes the visibility macros to use dllexport rather than dllimport,
 # which is appropriate when building the dll but not consuming it.
@@ -126,6 +137,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_esc_registers
     test/test_esc_registers.cpp
   )
+  ament_add_gtest(test_etherlab
+    test/test_etherlab.cpp
+  )
 
   target_link_libraries(test_precision_update_rate
     duatic_ecat_interface
@@ -157,6 +171,25 @@ if(BUILD_TESTING)
   target_link_libraries(test_esc_registers
     duatic_ecat_interface
   )
+  target_link_libraries(test_etherlab
+    duatic_ecat_interface
+  )
+  if(DUATIC_ECAT_WITH_ETHERLAB)
+    target_compile_definitions(test_api PRIVATE DUATIC_ECAT_WITH_ETHERLAB)
+  endif()
+
+  # The backend independent bus sources, built against the fake backend instead of the library's backend factory
+  ament_add_gtest(test_process_data
+    test/test_process_data.cpp
+    test/fake_backend.cpp
+    src/ethercat_bus.cpp
+    src/ethercat_device.cpp
+    src/bus_diagnostics.cpp
+    src/internal/nic.cpp
+  )
+  target_compile_features(test_process_data PRIVATE cxx_std_20)
+  target_include_directories(test_process_data PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(test_process_data duatic_message_logger::duatic_message_logger)
 endif()
 
 ament_export_include_directories(

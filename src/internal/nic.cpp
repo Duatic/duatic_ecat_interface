@@ -36,6 +36,9 @@
 #include <unistd.h>
 #include <cstring>
 #include <string>
+#include <vector>
+
+#include "duatic_ecat_interface/exceptions.hpp"
 
 namespace duatic::ecat_interface::nic
 {
@@ -58,5 +61,19 @@ bool is_up(const std::string interface_name)
 
   ::close(fd);
   return up;
+}
+
+std::vector<std::string> list_interfaces()
+{
+  struct if_nameindex* const interfaces = ::if_nameindex();
+  if (interfaces == nullptr) {
+    throw BackendError("Error calling if_nameindex");
+  }
+  std::vector<std::string> result;
+  for (const struct if_nameindex* iter = interfaces; iter->if_index != 0; ++iter) {
+    result.emplace_back(iter->if_name);
+  }
+  ::if_freenameindex(interfaces);
+  return result;
 }
 }  // namespace duatic::ecat_interface::nic

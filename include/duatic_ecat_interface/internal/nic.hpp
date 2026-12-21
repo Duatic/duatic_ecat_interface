@@ -33,6 +33,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace duatic::ecat_interface::nic
 {
@@ -53,5 +54,11 @@ namespace duatic::ecat_interface::nic
  *         interface does not exist, or the socket/ioctl call fails.
  */
 bool is_up(const std::string interface_name);
+
+/**
+ * @brief List the names of all network interfaces of the system (if_nameindex)
+ * @throws BackendError if the interfaces cannot be listed
+ */
+std::vector<std::string> list_interfaces();
 
 }  // namespace duatic::ecat_interface::nic
