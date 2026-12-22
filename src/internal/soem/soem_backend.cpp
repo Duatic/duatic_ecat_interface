@@ -869,7 +869,7 @@ struct EthercatBus::BackendImpl
           << map_from_soem_device_state(state) << (has_error_indication(device.state) ? " + error" : "") << ")";
       if (const auto code = valid_al_status_code(device.state, device.ALstatuscode); code != 0) {
         log << ": AL status code 0x" << std::setfill('0') << std::setw(4) << std::hex << code << std::dec << " '"
-            << to_string(code) << "'";
+            << al_status_code_to_string(code) << "'";
       }
     }
   }
