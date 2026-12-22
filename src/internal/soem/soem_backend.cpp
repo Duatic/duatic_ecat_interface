@@ -36,7 +36,9 @@
 #include <mutex>      // NOLINT(build/include_order)
 #include <thread>     // NOLINT(build/include_order)
 #include <atomic>     // NOLINT(build/include_order)
+#include <cstring>    // NOLINT(build/include_order)
 #include <optional>   // NOLINT(build/include_order)
+#include <sstream>    // NOLINT(build/include_order)
 
 #include <duatic_message_logger/log.hpp>
 
@@ -67,12 +69,23 @@ std::string al_status_code_to_string(const ALStatusCode code)
   return std::string(ec_ALstatuscode2string(code));
 }
 
+// Describes a failed mailbox access by the event the device answered with, including its protocol specific code
+std::string describe_failure(const std::optional<MailboxEvent>& event)
+{
+  if (!event) {
+    return "unknown reason";
+  }
+  std::ostringstream description;
+  description << event->description << " (code 0x" << std::hex << event->code << ")";
+  return description.str();
+}
+
 struct EthercatBus::BackendImpl
 {
   explicit BackendImpl(const Parameters& params, EthercatBus* owner)
     : params_(params)
     , owner_(owner)
-    , logger_(logging::get_logger_with_default_sink("SOEM-Backend"))
+    , logger_(logging::get_logger("SOEM-Backend"))
     , dc_sync_(params.cycle_time, params_.master_send_offset)
   {
   }
@@ -152,6 +165,7 @@ struct EthercatBus::BackendImpl
     // ecx_config_init() does not evaluate whether the devices reached Init
     if (!wait_for_device_target_state(0, ec_state::EC_STATE_INIT,
                                       remaining(init_request_tp + params_.timeout_transition_back_to_init))) {
+      log_state_change_failure(0, ec_state::EC_STATE_INIT);
       shutdown();
       throw BackendError("Devices did not reach 'INIT' state - aborting initialization", Backend::SOEM);
     }
@@ -171,6 +185,7 @@ struct EthercatBus::BackendImpl
     const auto preop_deadline = HighPrecisionClock::now() + params_.timeout_transition_preop;
     if (!set_device_target_state(0, ec_state::EC_STATE_PRE_OP) ||
         !wait_for_device_target_state(0, ec_state::EC_STATE_PRE_OP, remaining(preop_deadline))) {
+      log_state_change_failure(0, ec_state::EC_STATE_PRE_OP);
       shutdown();
       throw BackendError("Devices did not reach 'PRE_OP' state - aborting initialization", Backend::SOEM);
     }
@@ -246,7 +261,7 @@ struct EthercatBus::BackendImpl
                               << ") for reading SDO (ID: 0x" << std::setfill('0') << std::setw(4) << std::hex << index
                               << ", SID 0x" << std::setfill('0') << std::setw(2) << std::hex
                               << static_cast<uint16_t>(sub_index)
-                              << "): " << (event ? event->description : "unknown reason") << std::endl;
+                              << "): " << (event ? event->description : "unknown reason");
       return SDOReadResult{ .success = false,
                             .actual_size_read = static_cast<std::size_t>(std::max(actual_size, 0)),
                             .working_counter = wkc,
@@ -258,7 +273,7 @@ struct EthercatBus::BackendImpl
                               << " bytes, read " << actual_size << " bytes) for reading SDO (ID: 0x"
                               << std::setfill('0') << std::setw(4) << std::hex << index << ", SID 0x"
                               << std::setfill('0') << std::setw(2) << std::hex << static_cast<uint16_t>(sub_index)
-                              << ")." << std::endl;
+                              << ").";
       throw BackendError("SDORead size mismatch", Backend::SOEM, actual_size);
     }
     return SDOReadResult{ .success = true,
@@ -301,7 +316,7 @@ struct EthercatBus::BackendImpl
                               << ") for writing SDO (ID: 0x" << std::setfill('0') << std::setw(4) << std::hex << index
                               << ", SID 0x" << std::setfill('0') << std::setw(2) << std::hex
                               << static_cast<uint16_t>(sub_index)
-                              << "): " << (event ? event->description : "unknown reason") << std::endl;
+                              << "): " << (event ? event->description : "unknown reason");
 
       return SDOWriteResult{ .success = false, .working_counter = wkc, .mailbox_diagnostics = event };
     }
@@ -348,7 +363,7 @@ struct EthercatBus::BackendImpl
     io_map_.resize(params_.pdo_buffer_size, 0);
     // And then do the actual configuration
     const int final_iomap_size = ecx_config_map_group(&context_.context, io_map_.data(), 0);
-    logging::info(logger_) << "IOMap size: " << final_iomap_size << std::endl;
+    logging::info(logger_) << "IOMap size: " << final_iomap_size;
 
     if (final_iomap_size > static_cast<int>(params_.pdo_buffer_size)) {
       shutdown();
@@ -473,7 +488,7 @@ struct EthercatBus::BackendImpl
     if (get_bus_state() != BusState::Configured && get_bus_state() != BusState::Activated &&
         get_bus_state() != BusState::Operational) {
       logging::fatal(logger_) << "Invalid BusState in shutdown: " << get_bus_state()
-                              << " - dont know what to do (Critical Error)" << std::endl;
+                              << " - dont know what to do (Critical Error)";
       throw BackendError("Invalid BusState in shutdown - dont know what to do", Backend::SOEM);
     }
     // Bring it into the intermediate ShuttingDown state which is needed to enforce communication
@@ -725,7 +740,7 @@ struct EthercatBus::BackendImpl
 
     if (failed) {
       logging::error(logger_) << "Device id " << device_id << ": FoE write of \"" << file_name << "\" failed, wkc "
-                              << wkc << ": " << (event ? event->description : "unknown reason") << std::endl;
+                              << wkc << ": " << describe_failure(event);
     }
 
     return FoEWriteResult{ .success = !failed, .working_counter = wkc, .mailbox_diagnostics = event };
@@ -755,7 +770,7 @@ struct EthercatBus::BackendImpl
 
     if (failed) {
       logging::error(logger_) << "Device id " << device_id << ": FoE read of \"" << file_name << "\" failed, wkc "
-                              << wkc << ": " << (event ? event->description : "unknown reason") << std::endl;
+                              << wkc << ": " << describe_failure(event);
       return FoEReadValue(FoEReadResult{
           .success = false, .working_counter = wkc, .actual_size_read = 0, .mailbox_diagnostics = event });
     }
@@ -833,6 +848,30 @@ struct EthercatBus::BackendImpl
     last_acknowledged_al_status_codes_[device_id] = al_status_code;
     logging::warning(logger_) << "Device " << device_id << " reports the AL error '"
                               << al_status_code_to_string(al_status_code) << "' - acknowledging it";
+  }
+
+  /// Logs why a device (or, for device 0, every device) did not reach a requested state: its state, Error Flag and AL
+  /// Status Code - otherwise a refused transition only shows up as a timeout
+  void log_state_change_failure(const DeviceId device_id, const ec_state target_state)
+  {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    ecx_readstate(&context_.context);
+    const int first = device_id == 0 ? 1 : device_id;
+    const int last = device_id == 0 ? context_.ecatSlavecount_ : device_id;
+    for (int i = first; i <= last; i++) {
+      const auto& device = context_.ecatSlavelist_[i];
+      const auto state = static_cast<ec_state>(device.state & 0x0F);
+      if (state == target_state && !has_error_indication(device.state)) {
+        continue;
+      }
+      auto&& log = logging::error(logger_);
+      log << "Device " << i << " did not reach " << map_from_soem_device_state(target_state) << " (state "
+          << map_from_soem_device_state(state) << (has_error_indication(device.state) ? " + error" : "") << ")";
+      if (const auto code = valid_al_status_code(device.state, device.ALstatuscode); code != 0) {
+        log << ": AL status code 0x" << std::setfill('0') << std::setw(4) << std::hex << code << std::dec << " '"
+            << to_string(code) << "'";
+      }
+    }
   }
 
   bool wait_for_device_target_state(const DeviceId device_id, ec_state target_state,
@@ -932,17 +971,8 @@ struct EthercatBus::BackendImpl
     std::lock_guard<std::mutex> lock(eeprom_mutex_);
     const uint16 configadr = context_.ecatSlavelist_[device_id].configadr;
 
-    // Unlike SOEM never force the eeprom away from the device's firmware
-    if (context_.ecatSlavelist_[device_id].eep_pdi) {
-      uint8 pdi_access = 0;
-      const int wkc =
-          ecx_FPRD(&context_.ecat_port, configadr, ECT_REG_EEPCFG + 1, sizeof(pdi_access), &pdi_access, EC_TIMEOUTRET);
-      if (wkc <= 0 || (pdi_access & 0x01) != 0) {
-        logging::warning(logger_) << "Device id " << device_id
-                                  << ": cannot read the eeprom - the device firmware is accessing it";
-        return EepromReadResult{};
-      }
-    }
+    // Like SOEM, the master forces access away from the device's firmware - devices that emulate their eeprom in
+    // firmware (e.g. on a TI PRU-ICSS ESC) report PDI access permanently
     if (ecx_eeprom2master(&context_.context, device_id) <= 0) {
       logging::error(logger_) << "Device id " << device_id << ": failed to take control of the eeprom";
       return EepromReadResult{};
@@ -952,12 +982,28 @@ struct EthercatBus::BackendImpl
     bool success = true;
     while (bytes_read < data.size()) {
       const auto word = static_cast<uint16>(word_address + bytes_read / 2);
-      const std::size_t chunk_read = read_eeprom_chunk(data.subspan(bytes_read), configadr, word);
-      if (chunk_read == 0) {
+      // SOEM's eeprom state machine (busy wait, NACK retries, error clearing). It returns 0 on failure as well, so the
+      // status register tells whether the read succeeded and how many bytes it delivered
+      const uint64 value = ecx_readeepromFP(&context_.context, configadr, word, EC_TIMEOUTEEP);
+      uint16 status = 0;
+      const int wkc = ecx_FPRD(&context_.ecat_port, configadr, ECT_REG_EEPSTAT, sizeof(status), &status, EC_TIMEOUTRET);
+      status = etohs(status);
+      // The checksum / loading error bits describe the eeprom content, not this read
+      const char* failure = wkc <= 0                      ? "the device did not answer" :
+                            (status & EC_ESTAT_BUSY) != 0 ? "the eeprom stayed busy" :
+                            (status & EC_ESTAT_NACK) != 0 ? "the eeprom did not acknowledge the read" :
+                                                            nullptr;
+      if (failure != nullptr) {
+        logging::warning(logger_) << "Device id " << device_id << ": eeprom read of word 0x" << std::hex << word
+                                  << std::dec << " failed - " << failure;
         success = false;
         break;
       }
-      bytes_read += chunk_read;
+      const std::size_t delivered = (status & EC_ESTAT_R64) != 0 ? 8 : 4;
+      const std::size_t chunk = std::min(delivered, data.size() - bytes_read);
+      // The value holds the bytes as read from the device, in eeprom order
+      std::memcpy(data.data() + bytes_read, &value, chunk);
+      bytes_read += chunk;
     }
 
     // Hand the eeprom back to the PDI, where the configuration left it
@@ -1047,8 +1093,6 @@ private:
   std::vector<bool> device_emulation_;
   // EEPROM access
   std::mutex eeprom_mutex_;
-  // Pause between two polls of the eeprom interface, SOEM's EC_LOCALDELAY which it keeps private
-  static constexpr uint32 eeprom_poll_delay_us = 200;
 
   // Backend logger
   logging::Logger logger_;
@@ -1089,14 +1133,14 @@ private:
     {  // Important to lock after update_write(), otherwise update_write will deadlock
       std::lock_guard<PriorityInheritingMutex> lock(pdo_update_mutex_);
       if (ecx_send_processdata(&context_.context) <= 0) {
-        logging::error(logger_) << "Failed to send process data" << std::endl;
+        logging::error(logger_) << "Failed to send process data";
       }
       wkc = ecx_receive_processdata(&context_.context, EC_TIMEOUTRET);
 
       expected_wkc = context_.context.grouplist[0].outputsWKC * 2 + context_.context.grouplist[0].inputsWKC;
       if (wkc < expected_wkc) {
         logging::warning(logger_) << params_.interface << " Working counter too low (pdo): " << wkc
-                                  << " expected wkc: " << expected_wkc << std::endl;
+                                  << " expected wkc: " << expected_wkc;
       }
       // Run DC clock pi controller to calculate a correction factor which then can be used by executor to shift the
       // update rate
@@ -1136,8 +1180,7 @@ private:
       // timeout == 0 -> disable timeout
       if (params_.timeout_transition_operational > std::chrono::milliseconds{ 0 } &&
           (HighPrecisionClock::now() - activation_start_tp_.value()) > params_.timeout_transition_operational) {
-        logging::fatal(logger_) << "Failed to put all devices into state 'Operational' within time. Aborting"
-                                << std::endl;
+        logging::fatal(logger_) << "Failed to put all devices into state 'Operational' within time. Aborting";
         shutdown();
         throw BackendError("Could not bring all devices into state 'Operational' within the given timeframe",
                            Backend::SOEM);
@@ -1302,6 +1345,9 @@ private:
       return false;
     }
     const auto word = [&sii](std::size_t i) { return static_cast<uint16>(sii[2 * i] | (sii[2 * i + 1] << 8)); };
+    logging::debug(logger_) << "Device id " << device_id << ": bootstrap mailbox from the eeprom - receive 0x"
+                            << std::hex << word(0) << "/" << std::dec << word(1) << ", send 0x" << std::hex << word(2)
+                            << "/" << std::dec << word(3);
     if (word(1) == 0 || word(3) == 0) {
       logging::error(logger_) << "Device id " << device_id << ": the device does not support the bootstrap state";
       return false;
@@ -1312,6 +1358,9 @@ private:
     if (ecx_FPWR(&context_.ecat_port, slave.configadr, ECT_REG_SM0, sizeof(rx), &rx, EC_TIMEOUTRET) <= 0 ||
         ecx_FPWR(&context_.ecat_port, slave.configadr, ECT_REG_SM1, sizeof(tx), &tx, EC_TIMEOUTRET) <= 0) {
       logging::error(logger_) << "Device id " << device_id << ": failed to configure the bootstrap mailbox";
+      return false;
+    }
+    if (!verify_mailbox_sync_managers(device_id, rx, tx)) {
       return false;
     }
     slave.mbx_wo = word(0);
@@ -1336,61 +1385,43 @@ private:
       logging::error(logger_) << "Device id " << device_id << ": failed to restore the standard mailbox";
       return;
     }
+    if (!verify_mailbox_sync_managers(device_id, slave.SM[0], slave.SM[1])) {
+      return;
+    }
     slave.mbx_wo = etohs(slave.SM[0].StartAddr);
     slave.mbx_l = etohs(slave.SM[0].SMlength);
     slave.mbx_ro = etohs(slave.SM[1].StartAddr);
     slave.mbx_rl = etohs(slave.SM[1].SMlength);
   }
 
-  /// Returns the eeprom status once the current command finished, nothing on a timeout
-  std::optional<uint16> wait_for_eeprom_not_busy(const uint16 configadr)
+  /// Reads the mailbox SyncManagers back and logs where they differ from what was written. Call with state_mutex_ and
+  /// mailbox_mutex_ held.
+  bool verify_mailbox_sync_managers(const DeviceId device_id, const ec_smt& rx, const ec_smt& tx)
   {
-    osal_timert timer;
-    osal_timer_start(&timer, EC_TIMEOUTEEP);
-    do {
-      uint16 status = 0;
-      const int wkc = ecx_FPRD(&context_.ecat_port, configadr, ECT_REG_EEPSTAT, sizeof(status), &status, EC_TIMEOUTRET);
-      status = etohs(status);
-      if (wkc > 0 && (status & EC_ESTAT_BUSY) == 0) {
-        return status;
+    const auto& slave = context_.ecatSlavelist_[device_id];
+    std::array<ec_smt, 2> actual{};
+    if (ecx_FPRD(&context_.ecat_port, slave.configadr, ECT_REG_SM0, sizeof(actual), actual.data(), EC_TIMEOUTRET) <=
+        0) {
+      logging::error(logger_) << "Device id " << device_id << ": failed to read back the mailbox SyncManagers";
+      return false;
+    }
+    // The activate register is the third byte of the flags, its bit 0 enables the SyncManager
+    const auto active = [](const ec_smt& sm) { return ((etohl(sm.SMflags) >> 16) & 0x01) != 0; };
+    bool matches = true;
+    for (std::size_t i = 0; i < actual.size(); i++) {
+      const ec_smt& expected = i == 0 ? rx : tx;
+      if (actual[i].StartAddr == expected.StartAddr && actual[i].SMlength == expected.SMlength &&
+          active(actual[i]) == active(expected)) {
+        continue;
       }
-      osal_usleep(eeprom_poll_delay_us);
-    } while (!osal_timer_is_expired(&timer));
-    return std::nullopt;
-  }
-
-  /// Reads the 4 or 8 bytes of one eeprom read command into the front of data, checking every frame unlike
-  /// ecx_readeepromFP. Returns the bytes read, 0 on failure. Call with eeprom_mutex_ held.
-  std::size_t read_eeprom_chunk(std::span<uint8_t> data, const uint16 configadr, const uint16 word)
-  {
-    auto status = wait_for_eeprom_not_busy(configadr);
-    if (!status) {
-      return 0;
+      logging::error(logger_) << "Device id " << device_id << ": SM" << i << " is 0x" << std::hex
+                              << etohs(actual[i].StartAddr) << "/" << std::dec << etohs(actual[i].SMlength)
+                              << (active(actual[i]) ? " (active)" : " (inactive)") << " after configuring 0x"
+                              << std::hex << etohs(expected.StartAddr) << "/" << std::dec << etohs(expected.SMlength)
+                              << (active(expected) ? " (active)" : " (inactive)");
+      matches = false;
     }
-    // Clear the error bits of an earlier command
-    if ((*status & EC_ESTAT_EMASK) != 0) {
-      uint16 nop = htoes(static_cast<uint16>(EC_ECMD_NOP));
-      if (ecx_FPWR(&context_.ecat_port, configadr, ECT_REG_EEPCTL, sizeof(nop), &nop, EC_TIMEOUTRET) <= 0) {
-        return 0;
-      }
-    }
-    std::array<uint16, 3> command{ htoes(static_cast<uint16>(EC_ECMD_READ)), htoes(word), 0 };
-    if (ecx_FPWR(&context_.ecat_port, configadr, ECT_REG_EEPCTL, sizeof(command), command.data(), EC_TIMEOUTRET) <= 0) {
-      return 0;
-    }
-    status = wait_for_eeprom_not_busy(configadr);
-    if (!status || (*status & EC_ESTAT_NACK) != 0) {
-      return 0;
-    }
-    std::array<uint8_t, 8> raw{};
-    const std::size_t raw_size = (*status & EC_ESTAT_R64) != 0 ? 8 : 4;
-    if (ecx_FPRD(&context_.ecat_port, configadr, ECT_REG_EEPDAT, static_cast<uint16>(raw_size), raw.data(),
-                 EC_TIMEOUTRET) <= 0) {
-      return 0;
-    }
-    const std::size_t chunk = std::min(raw_size, data.size());
-    std::copy_n(raw.begin(), chunk, data.begin());
-    return chunk;
+    return matches;
   }
 
   bool is_mailbox_polling_enabled() const
@@ -1488,7 +1519,7 @@ private:
 
     auto&& sink = (ev.severity == MailboxEventSeverity::Info) ? logging::info(logger_) : logging::warning(logger_);
     sink << "Mailbox event (device " << ev.device_id << ", " << ev.description << ", code 0x" << std::hex << ev.code
-         << std::dec << ")" << std::endl;
+         << std::dec << ")";
   }
 
   std::pair<std::optional<MailboxEvent>, bool> finish_mailbox_access(const MailboxAccess& acc, const int wkc)
@@ -1524,7 +1555,7 @@ private:
 };
 
 // Pimpl - redirections
-EthercatBus::EthercatBus(const Parameters& params) : logger_(logging::get_logger_with_default_sink("EthercatBus"))
+EthercatBus::EthercatBus(const Parameters& params) : logger_(logging::get_logger("EthercatBus"))
 {
   // NOTE we pass a pointer to ourself on purpose to the backend as this is the best way to
   // dispatch calls to the actual ethercat device classes
@@ -1773,7 +1804,7 @@ bool EthercatBus::change_device_state(const DeviceId device_id, const EthercatDe
   bool res = impl_->set_device_target_state(device_id, soem_state);
   if (!res) {
     logging::warning(logger_) << "Failed to set desired target state (" << target_state << ")"
-                              << "for device: " << device_id << std::endl;
+                              << "for device: " << device_id;
   }
   // Handle the case that the user does not want to block or that the set command failed
   if (!blocking || !res) {
@@ -1782,7 +1813,7 @@ bool EthercatBus::change_device_state(const DeviceId device_id, const EthercatDe
 
   const bool success = impl_->wait_for_device_target_state(device_id, soem_state, timeout);
   if (!success) {
-    logging::warning(logger_) << "Device went not into desired target state within timeout" << std::endl;
+    impl_->log_state_change_failure(device_id, soem_state);
   }
   return success;
 }

@@ -109,6 +109,9 @@ if(BUILD_TESTING)
   ament_add_gtest(test_bus_state
     test/test_bus_state.cpp
   )
+  ament_add_gtest(test_mailbox_event
+    test/test_mailbox_event.cpp
+  )
   ament_add_gtest(test_executor
     test/test_executor.cpp
   )
@@ -129,6 +132,9 @@ if(BUILD_TESTING)
     duatic_ecat_interface
   )
   target_link_libraries(test_bus_state
+    duatic_ecat_interface
+  )
+  target_link_libraries(test_mailbox_event
     duatic_ecat_interface
   )
   target_link_libraries(test_executor

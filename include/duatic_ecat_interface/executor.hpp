@@ -70,7 +70,7 @@ public:
     : bus_(bus)
     , params_(params)
     , update_rate_(bus->get_parameters().cycle_time)
-    , logger_(logging::get_logger_with_default_sink("SingleBusExecutor"))
+    , logger_(logging::get_logger("SingleBusExecutor"))
   {
     // The cycle time is the period of the realtime thread, also without distributed clocks
     if (bus->get_parameters().cycle_time <= std::chrono::nanoseconds{ 0 }) {
@@ -100,6 +100,8 @@ public:
 
     spinning_ = true;
     rt_thread_ = std::jthread([&](std::stop_token stoken) {
+      // A fixed name lets system tools find the EtherCAT thread.
+      pthread_setname_np(pthread_self(), "ecat_bus");
       try {
         if (!set_realtime_priority(params_.realtime_priority, params_.desired_cpu_core)) {
           logging::error(logger_) << "Failed to set realtime priority of spin thread - run as root or configure "
@@ -172,7 +174,7 @@ public:
       service_thread_diagnostics_.is_running = false;
       publish_diagnostics(service_thread_diagnostics_, published_service_thread_diagnostics_, LockMode::Yield);
 
-      logging::info(logger_) << "Service thread is ending now" << std::endl;
+      logging::info(logger_) << "Service thread is ending now";
     });
   }
 
