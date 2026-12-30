@@ -616,6 +616,11 @@ struct EthercatBus::BackendImpl
     return internal_pdo_update();
   }
 
+  bool has_process_data_fault() const
+  {
+    return process_data_monitor_.fault();
+  }
+
   bool update_service()
   {
     if (get_bus_state() == BusState::PreInit || get_bus_state() == BusState::Shutdown ||
@@ -1211,6 +1216,7 @@ struct EthercatBus::BackendImpl
     snapshot.bus.frames_sent = frames_sent_.load(std::memory_order_relaxed);
     snapshot.bus.frames_lost = frames_lost_.load(std::memory_order_relaxed);
     snapshot.bus.wkc_mismatches = wkc_mismatches_.load(std::memory_order_relaxed);
+    snapshot.bus.process_data_fault = process_data_monitor_.fault();
     snapshot.timestamp = HighPrecisionClock::now();
 
     // mailbox_status_ is never touched by the RT thread (see report_mailbox_event()'s callers),
@@ -1278,7 +1284,12 @@ private:
 
   // Link-loss log lines of the RT thread: at most one per second each (RT thread only, no lock needed)
   logging::LogThrottle send_failure_throttle_{ std::chrono::seconds{ 1 } };
-  logging::LogThrottle low_wkc_throttle_{ std::chrono::seconds{ 1 } };
+  logging::LogThrottle wkc_mismatch_throttle_{ std::chrono::seconds{ 1 } };
+
+  ProcessDataMonitor process_data_monitor_{ params_.max_consecutive_incomplete_cycles };
+  // Last state that report_process_data_fault() logged and when (service thread only)
+  bool process_data_fault_reported_{ false };
+  std::optional<HighPrecisionTimeStamp> process_data_fault_reported_tp_{};
 
   // Diagnostics
   // Counted by the RT thread (pdo_diagnostics), lock free; diagnostics() copies them into the snapshot
@@ -1330,7 +1341,8 @@ private:
     // Stored outside the lock block so that the diagnostics can access it
     int wkc{ 0 };
     int expected_wkc{ 0 };
-    bool frame_received{ false };
+    const bool operational = get_bus_state() == BusState::Operational;
+    bool pass_inputs_on{ false };
 
     {  // Important to lock after update_write(), otherwise update_write will deadlock
       std::lock_guard<PriorityInheritingMutex> lock(pdo_update_mutex_);
@@ -1338,12 +1350,20 @@ private:
         logging::error(send_failure_throttle_, now, logger_, "Failed to send process data");
       }
       wkc = ecx_receive_processdata(&context_.context, pdo_receive_timeout_us_);
-      // EC_NOFRAME is -1: no frame arrived at all (WKC 0 means frames arrived but no slave answered)
-      frame_received = (wkc != EC_NOFRAME);
-
-      expected_wkc = context_.context.grouplist[0].outputsWKC * 2 + context_.context.grouplist[0].inputsWKC;
-      if (wkc < expected_wkc) {
-        logging::warning(low_wkc_throttle_, now, logger_, "{} Working counter too low (pdo): {} expected wkc: {}",
+      const auto& group = context_.context.grouplist[0];
+      expected_wkc = group.outputsWKC * 2 + group.inputsWKC;
+      const ProcessDataCounters counters{ .total = wkc,
+                                          .expected_total = expected_wkc,
+                                          .inputs = group.inputsWKCreceived,
+                                          .expected_inputs = group.inputsWKC,
+                                          .separate_inputs = group.blockLRW != 0 };
+      const bool complete = process_data_complete(counters);
+      pass_inputs_on = inputs_usable(counters, operational);
+      if (operational) {
+        process_data_monitor_.update(complete);
+      }
+      if (!complete) {
+        logging::warning(wkc_mismatch_throttle_, now, logger_, "{} Working counter mismatch (pdo): {} expected wkc: {}",
                          params_.interface, wkc, expected_wkc);
       }
       // Run DC clock pi controller to calculate a correction factor which then can be used by executor to shift the
@@ -1361,8 +1381,8 @@ private:
     }  // Important to unlock here, otherwise update_read() will deadlock
 
     // Update the pdo state of every device
-    // Devices keep their last inputs and their old tx_pdo_last_read_time_ if no frame arrived
-    if (frame_received) {
+    // Devices keep their last valid inputs and their old tx_pdo_last_read_time_ otherwise
+    if (pass_inputs_on) {
       for (auto& device : devices_) {
         owner_->dispatch_device_update_read(*device, now);
       }
@@ -1427,6 +1447,7 @@ private:
 
       return true;
     } else {
+      report_process_data_fault();
       // If the bus is in operational state we can perform bus diagnostics in the background
       // but this has a timing impact, so it only runs every esc_diagnostics_interval
       if (is_diagnostics_enabled(params_.diagnostics.esc_diagnostics) && esc_diagnostics_due()) {
@@ -1654,6 +1675,35 @@ private:
     return matches;
   }
 
+  /// Logs the start of a process data fault with the devices that are not operational, and its end. At most one line
+  /// per second: a change within that time is logged afterwards if it lasts.
+  void report_process_data_fault()
+  {
+    const bool fault = process_data_monitor_.fault();
+    const auto now = HighPrecisionClock::now();
+    if (fault == process_data_fault_reported_ ||
+        (process_data_fault_reported_tp_ && now - *process_data_fault_reported_tp_ < std::chrono::seconds{ 1 })) {
+      return;
+    }
+    process_data_fault_reported_ = fault;
+    process_data_fault_reported_tp_ = now;
+    if (!fault) {
+      logging::warning(logger_) << params_.interface << " Process data is complete again";
+      return;
+    }
+    update_device_states();
+    std::ostringstream devices;
+    for (const auto& device : devices_) {
+      const auto state = get_device_state(device->get_device_id());
+      if (state != ec_state::EC_STATE_OPERATIONAL) {
+        devices << " " << device->get_device_id() << " (" << map_from_soem_device_state(state) << ")";
+      }
+    }
+    logging::error(logger_) << params_.interface << " Process data fault: incomplete for more than "
+                            << params_.max_consecutive_incomplete_cycles
+                            << " cycles, devices not operational:" << (devices.str().empty() ? " none" : devices.str());
+  }
+
   /// Reads the process data SyncManagers and the FMMUs back and logs where they differ from what SOEM computed.
   /// Call with mailbox_mutex_ held.
   bool verify_process_data_mapping(const DeviceId device_id)
@@ -1867,6 +1917,11 @@ EthercatDevicePtr EthercatBus::acquire_device(const DeviceId device_id)
 std::optional<std::chrono::nanoseconds> EthercatBus::update_rt()
 {
   return impl_->update_rt();
+}
+
+bool EthercatBus::has_process_data_fault() const
+{
+  return impl_->has_process_data_fault();
 }
 
 bool EthercatBus::update_service()

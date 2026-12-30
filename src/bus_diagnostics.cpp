@@ -78,6 +78,7 @@ std::string to_string(const DiagnosticsSnapshot& snap)
   os << "  frames sent:    " << snap.bus.frames_sent << "\n";
   os << "  frames lost:    " << snap.bus.frames_lost << "\n";
   os << "  wkc mismatches: " << snap.bus.wkc_mismatches << "\n";
+  os << "  process data:   " << (snap.bus.process_data_fault ? "FAULT" : "ok") << "\n";
 
   // Mailbox (cumulative, for the lifetime of the bus)
   os << "\n-- Mailbox --\n";

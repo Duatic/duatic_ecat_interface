@@ -133,6 +133,10 @@ public:
     // How long one cycle waits for its process data frames to come back. A lost frame costs this much of the cycle.
     // Unset: 3/4 of dc_cycle_time, at most 2 ms (SOEM's default, also used when there is no cycle time)
     std::optional<std::chrono::microseconds> pdo_receive_timeout{};
+
+    // Cycles in a row of an operational bus in which not all devices process the process data, more are a process data
+    // fault (see EthercatBus::has_process_data_fault()). The default rides through occasional lost frames
+    std::size_t max_consecutive_incomplete_cycles{ 10 };
   };
 
   explicit EthercatBus(const Parameters& params);
@@ -195,10 +199,22 @@ public:
 
   /**
    * @brief update_rt - perform a single bus update step
+   * The devices only receive the inputs of a cycle in which all devices delivered theirs. Otherwise they keep their
+   * last valid inputs and the read time of these. Without Parameters::block_LRW that can only be checked once the bus
+   * is operational.
    * @note thread safe
    * @return correction factor for update rate in case DC sync is active
    */
   std::optional<std::chrono::nanoseconds> update_rt();
+  /**
+   * @brief has_process_data_fault - check for devices that stopped processing the process data
+   * The cyclic exchange goes on during a fault. It ends by itself if frames or devices were only missing for a short
+   * time, a device that left Operational stays there until the bus is restarted.
+   * @note thread safe, does not block. The value is not updated any more once the update steps have stopped
+   * @return true from more than Parameters::max_consecutive_incomplete_cycles incomplete cycles in a row on an
+   * operational bus until the next complete cycle
+   */
+  bool has_process_data_fault() const;
   /**
    * @brief update_service - perform a single bus update step of the servicing thread
    * @note thread safe
@@ -300,6 +316,8 @@ public:
   void write_rx_pdo(const DeviceId device_id, const std::vector<uint8_t>& data);
   /**
    * @brief read_tx_pdo - read raw data of the tx pdo (tx -> direction the device transmits)
+   * @warning this is the process image of the last cycle, a device that did not answer left zeros in it. Use the
+   * tx pdo of the EthercatDevice for the last valid inputs
    * @note thread safe
    */
   void read_tx_pdo(const DeviceId device_id, std::span<uint8_t> data) const;

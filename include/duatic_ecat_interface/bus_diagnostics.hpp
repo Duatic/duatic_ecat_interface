@@ -242,6 +242,9 @@ struct BusStatus
   // Cumulative number of cycles where the returned working counter did
   // not match the expected value for the process data exchanged.
   uint64_t wkc_mismatches = 0;
+
+  // See EthercatBus::has_process_data_fault(). Independent of pdo_diagnostics.
+  bool process_data_fault = false;
 };
 
 // Cumulative mailbox event counters (CoE/FoE/SoE aborts, timeouts, emergencies), accumulated for
