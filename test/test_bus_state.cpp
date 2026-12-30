@@ -215,3 +215,84 @@ TEST(PdoReceiveTimeout, ConfiguredValueWins)
   params.pdo_receive_timeout = std::chrono::microseconds{ 300 };
   EXPECT_EQ(effective_pdo_receive_timeout(params), std::chrono::microseconds{ 300 });
 }
+
+namespace
+{
+// 20 drives with inputs and outputs
+ProcessDataCounters counters(const int inputs, const int outputs, const bool separate_inputs = true)
+{
+  return { .total = inputs + 2 * outputs,
+           .expected_total = 60,
+           .inputs = inputs,
+           .expected_inputs = 20,
+           .separate_inputs = separate_inputs };
+}
+
+ProcessDataCounters no_frame(const bool separate_inputs = true)
+{
+  auto result = counters(0, 0, separate_inputs);
+  result.total = EC_NOFRAME;
+  return result;
+}
+}  // namespace
+
+TEST(ProcessData, OnlyTheExactWorkingCounterIsComplete)
+{
+  EXPECT_TRUE(process_data_complete(counters(20, 20)));
+  EXPECT_FALSE(process_data_complete(counters(18, 18)));
+  EXPECT_FALSE(process_data_complete(counters(20, 21)));
+  EXPECT_FALSE(process_data_complete(counters(0, 0)));
+  EXPECT_FALSE(process_data_complete(no_frame()));
+}
+
+TEST(ProcessData, NothingToCompleteWithoutProcessData)
+{
+  EXPECT_TRUE(process_data_complete({ EC_NOFRAME, 0, 0, 0, true }));
+}
+
+// Two drives without power leave zeros in the frame, a position of 0 rad must not reach anyone, in any bus state
+TEST(ProcessData, InputsOfMissingDevicesAreNotUsable)
+{
+  for (const bool operational : { false, true }) {
+    EXPECT_TRUE(inputs_usable(counters(20, 20), operational));
+    EXPECT_FALSE(inputs_usable(counters(18, 18), operational));
+    EXPECT_FALSE(inputs_usable(no_frame(), operational));
+  }
+}
+
+// The inputs carry the error of a drive that left Operational
+TEST(ProcessData, DevicesInSafeOpDeliverUsableInputs)
+{
+  EXPECT_TRUE(inputs_usable(counters(20, 19), true));
+  EXPECT_TRUE(inputs_usable(counters(20, 0), false));
+}
+
+TEST(ProcessData, CommonDatagramsAreCheckedOnceOperational)
+{
+  EXPECT_TRUE(inputs_usable(counters(20, 0, false), false));
+  EXPECT_TRUE(inputs_usable(counters(20, 20, false), true));
+  EXPECT_FALSE(inputs_usable(counters(18, 18, false), true));
+  EXPECT_FALSE(inputs_usable(no_frame(false), false));
+}
+
+TEST(ProcessDataMonitor, FaultAfterTooManyIncompleteCyclesInARow)
+{
+  ProcessDataMonitor monitor{ 3 };
+  for (int i = 0; i < 3; i++) {
+    monitor.update(false);
+    EXPECT_FALSE(monitor.fault());
+  }
+  monitor.update(false);
+  EXPECT_TRUE(monitor.fault());
+  monitor.update(true);
+  EXPECT_FALSE(monitor.fault());
+}
+
+TEST(ProcessDataMonitor, OccasionalLostFramesAreNoFault)
+{
+  ProcessDataMonitor monitor{ 3 };
+  for (int i = 0; i < 400; i++) {
+    monitor.update(i % 4 == 3);
+    EXPECT_FALSE(monitor.fault());
+  }
+}

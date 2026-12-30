@@ -38,7 +38,9 @@
 
 #include <soem_vendor/ethercat.h>  // NOLINT(build/include_order)
 
+#include <atomic>   // NOLINT(build/include_order)
 #include <chrono>   // NOLINT(build/include_order)
+#include <cstddef>  // NOLINT(build/include_order)
 #include <cstdint>  // NOLINT(build/include_order)
 
 namespace duatic::ecat_interface::internal::soem
@@ -223,6 +225,89 @@ constexpr uint16_t valid_al_status_code(const uint16_t al_status, const uint16_t
 {
   return has_error_indication(al_status) ? al_status_code : 0;
 }
+
+/**
+ * @brief Working counters of one process data cycle and their values with all devices operational
+ */
+struct ProcessDataCounters
+{
+  int total;             ///< inputs + 2 * outputs, EC_NOFRAME if no frame arrived
+  int expected_total;    ///< 0 if no device has process data
+  int inputs;            ///< inputs only, not used unless separate_inputs is set
+  int expected_inputs;   ///< devices with inputs
+  bool separate_inputs;  ///< inputs and outputs use their own datagrams (LRD and LWR instead of LRW)
+};
+
+/**
+ * @brief Checks whether all devices processed the process data of a cycle
+ * @param counters working counters of the cycle
+ * @return true if the total matches exactly or if there is no process data
+ */
+constexpr bool process_data_complete(const ProcessDataCounters& counters)
+{
+  return counters.expected_total == 0 || counters.total == counters.expected_total;
+}
+
+/**
+ * @brief Checks whether the inputs of a cycle may be passed on to the devices
+ *
+ * A device that delivers no inputs leaves zeros in the frame, so all devices have to deliver theirs. A device that
+ * only stopped processing its outputs, because it left Operational, still delivers valid inputs with its error.
+ * @param counters working counters of the cycle
+ * @param operational true if all devices reached Operational. Without separate inputs a device in SafeOp can not be
+ * told from a missing one, so every received frame counts before
+ * @return true if every device delivered its inputs
+ */
+constexpr bool inputs_usable(const ProcessDataCounters& counters, const bool operational)
+{
+  if (counters.total == EC_NOFRAME) {
+    return false;
+  }
+  if (counters.separate_inputs) {
+    return counters.inputs == counters.expected_inputs;
+  }
+  return !operational || process_data_complete(counters);
+}
+
+/**
+ * @brief Detects a bus on which not all devices process the process data any more
+ * @note update() is lock free and must be called by one thread only, fault() can be called from any thread
+ */
+class ProcessDataMonitor
+{
+public:
+  /**
+   * @param max_consecutive_incomplete_cycles incomplete cycles in a row that are tolerated before they are a fault
+   */
+  explicit ProcessDataMonitor(const std::size_t max_consecutive_incomplete_cycles)
+    : max_consecutive_incomplete_cycles_(max_consecutive_incomplete_cycles)
+  {
+  }
+
+  /**
+   * @brief Takes the result of one cycle of an operational bus into account
+   * @param complete result of process_data_complete()
+   */
+  void update(const bool complete)
+  {
+    consecutive_incomplete_cycles_ = complete ? 0 : consecutive_incomplete_cycles_ + 1;
+    fault_.store(consecutive_incomplete_cycles_ > max_consecutive_incomplete_cycles_, std::memory_order_relaxed);
+  }
+
+  /**
+   * @brief Reports the fault
+   * @return true from more than the tolerated number of incomplete cycles in a row until the next complete cycle
+   */
+  bool fault() const
+  {
+    return fault_.load(std::memory_order_relaxed);
+  }
+
+private:
+  const std::size_t max_consecutive_incomplete_cycles_;
+  std::size_t consecutive_incomplete_cycles_{ 0 };
+  std::atomic_bool fault_{ false };
+};
 
 // Time left until the deadline of a transition (ETG.2000: timeouts count from the request), 0 once it has passed
 inline std::chrono::milliseconds remaining(const HighPrecisionClock::time_point deadline,
